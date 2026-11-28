@@ -59,6 +59,9 @@ export default function App() {
   // Map<photo_id, File>: the picked originals, for the full-screen viewer. In
   // memory only (never stored, never uploaded); gone on reset or restore.
   const [originals, setOriginals] = useState(null);
+  // What failed for each photo the phone couldn't prepare, for the "Details"
+  // line (components/PrepDetails.jsx). In memory only, like the originals.
+  const [prepDetails, setPrepDetails] = useState(null);
   const [error, setError] = useState(null);
 
   const online = useOnline();
@@ -97,6 +100,7 @@ export default function App() {
     revokePreviews(previews);
     setPreviews(null);
     setOriginals(null);
+    setPrepDetails(null);
     setResult(null);
     setFiles([]);
     setError(null);
@@ -115,7 +119,7 @@ export default function App() {
   }, []);
 
   const handleDone = useCallback(
-    (res, previewMap, { unprepared = [], uploaded = [], originals = null } = {}) => {
+    (res, previewMap, { unprepared = [], uploaded = [], originals = null, prepDetails = null } = {}) => {
       // The names the phone couldn't prepare, and the names it uploaded, so the
       // results screen can name every photo left out, including after a
       // restore (lib/leftOut.js).
@@ -123,6 +127,7 @@ export default function App() {
       setResult(shown);
       setPreviews(previewMap);
       setOriginals(originals);
+      setPrepDetails(prepDetails);
       setScreen("results");
       install.armAfterSuccess();
       try {
@@ -147,6 +152,7 @@ export default function App() {
       body:
         err?.message ||
         "Something went wrong while ranking. Please try again.",
+      details: unprepared ? err.details ?? null : null,
     });
     setScreen("error");
   }, []);
@@ -173,6 +179,7 @@ export default function App() {
         result={result}
         previews={previews}
         originals={originals}
+        prepDetails={prepDetails}
         onRestart={reset}
       />
     );
@@ -182,6 +189,7 @@ export default function App() {
         eyebrow={error.eyebrow}
         title={error.title}
         body={error.body}
+        details={error.details}
         actionLabel="Try again"
         onAction={reset}
       />

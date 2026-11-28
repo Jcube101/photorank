@@ -12,6 +12,7 @@ import HeroCard from "../components/HeroCard.jsx";
 import RankCard from "../components/RankCard.jsx";
 import LeftOutCard from "../components/LeftOutCard.jsx";
 import PhotoViewer from "../components/PhotoViewer.jsx";
+import PrepDetails from "../components/PrepDetails.jsx";
 import { PROFILES, PROFILE_WEIGHTS, profileName } from "../config.js";
 import { rerankByProfile } from "../lib/rerank.js";
 import { buildBreakdown } from "../lib/breakdown.js";
@@ -22,7 +23,7 @@ import { leftOutNotice, leftOutPhotos, leftOutReason } from "../lib/leftOut.js";
 // softer_than_top; core/rank.py:BURST_SOFTER_RATIO).
 export const SOFTER_TEXT = "Noticeably softer than №1";
 
-export default function ResultsScreen({ result, previews, originals, onRestart }) {
+export default function ResultsScreen({ result, previews, originals, prepDetails, onRestart }) {
   const canSwitch = result.mode === "set";
   const [viewProfile, setViewProfile] = useState(result.profile);
 
@@ -143,6 +144,7 @@ export default function ResultsScreen({ result, previews, originals, onRestart }
               {leftOutNotice(leftOut).map((line) => (
                 <div key={line}>{line}</div>
               ))}
+              <PrepDetails photos={prepDetails} />
             </div>
           )}
 

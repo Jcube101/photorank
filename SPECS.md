@@ -677,10 +677,24 @@ original is **never** uploaded as-is. If the photo can't be re-encoded:
   rest, so the app sends it in `orientations` (§9.2) and the server turns the
   photo upright before scoring. The preview is the original, which the phone
   shows upright.
-- **Anything else** (e.g. a HEIC the browser can't decode) is not uploaded.
-  The results screen names it: "Couldn't prepare IMG_0042.HEIC for upload, so
-  it wasn't ranked." If fewer than 2 photos are left, nothing is sent and the
-  error screen names them.
+- **Anything else** (e.g. a HEIC the browser can't decode, or a file the
+  browser can't read at all) is not uploaded. The results screen names it:
+  "Couldn't prepare IMG_0042.HEIC for upload, so it wasn't ranked." If fewer
+  than 2 photos are left, nothing is sent and the error screen names them.
+
+**Details line.** Under that notice, and under the error screen's message, a
+collapsible "Details" line (closed by default; `components/PrepDetails.jsx`)
+shows for each photo that couldn't be prepared: its MIME type and size, and
+every stage that failed, in order, with the browser's own error
+(`name: message`) or the stripper's reason. Stages: "Read capture time (first
+128 KB)" (only if that read failed), "Decode (createImageBitmap)", "Decode
+(<img>)", "Resize and re-encode (canvas)", "Read the file", "Strip metadata"
+(e.g. "not a JPEG: the file starts like HEIC/HEIF (brand heic)", "no
+end-of-image marker (file truncated?)"). Then one line for the browser: its
+name and major version, the OS family and `navigator.deviceMemory`. It exists
+so a failure seen only on a phone can be read off its screen, without USB
+debugging. It stays on the phone: never sent, logged or stored (it is in
+memory only, so a result restored from sessionStorage has none).
 
 The capture time is read from the original before any of this. A card whose
 image won't load shows the gradient placeholder.
@@ -777,6 +791,13 @@ stack traces are never surfaced:
 
 - `public/manifest.webmanifest` — name, `theme_color`/`background_color`
   `#f6f4ef`, 192 & 512 icons (`any maskable`), `display: standalone`.
+- **Installable behind Cloudflare Access:** the manifest link must be
+  `<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">`.
+  Browsers fetch a manifest without cookies by default, so Access answers with
+  its login page and Chrome reports "This app cannot be installed" with a
+  generic letter icon. `sw.js` (same-origin), the favicon and the installer's
+  icon download already carry the cookie. Access itself stays as it is: no
+  path is exempted. Test: `tests/test_pwa_install.py`.
 - `public/sw.js` — caches the app shell (HTML, hashed assets, icons, fonts)
   so the **upload screen works offline**; an offline banner and the offline
   error state prompt the user to connect to score. **The `/rank` API is never

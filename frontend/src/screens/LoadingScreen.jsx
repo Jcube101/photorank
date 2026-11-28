@@ -10,7 +10,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MIN_FILES, profileName } from "../config.js";
-import { compressImage } from "../compress.js";
+import { compressImage, STAGES } from "../compress.js";
 import { rankPhotos } from "../api.js";
 import { uploadNames } from "../lib/uploadNames.js";
 import { readPhotoTags } from "../lib/captureTime.js";
@@ -54,10 +54,12 @@ export default function LoadingScreen({ files, profile, onDone, onError, onBack 
         // the orientation when decoding), so its orientation is never sent.
         const captureTimes = {};
         const orientations = {};
-        // Upload names of photos that couldn't be prepared, so aren't sent.
+        // Upload names of photos that couldn't be prepared, so aren't sent,
+        // and for each, what failed: shown on screen under "Details", never sent.
         const unprepared = [];
+        const prepDetails = [];
         for (const [i, f] of files.entries()) {
-          const { time, orientation } = await readPhotoTags(f);
+          const { time, orientation, readError } = await readPhotoTags(f);
           const r = await compressImage(f, names[i]);
           if (cancelled) {
             if (r.previewUrl) URL.revokeObjectURL(r.previewUrl);
@@ -71,6 +73,10 @@ export default function LoadingScreen({ files, profile, onDone, onError, onBack 
             createdUrls.push(r.previewUrl);
           } else {
             unprepared.push(r.name);
+            const read = readError ? [{ stage: STAGES.tags, error: readError }] : [];
+            prepDetails.push({
+              name: r.name, type: f.type, size: f.size, failures: [...read, ...r.failures],
+            });
           }
           setCompressedCount((c) => c + 1);
           setPreviews((p) => [...p, { name: r.name, url: r.previewUrl }]);
@@ -78,6 +84,7 @@ export default function LoadingScreen({ files, profile, onDone, onError, onBack 
         if (compressed.length < MIN_FILES) {
           const err = new Error(tooFewMessage(unprepared, compressed.length, MIN_FILES));
           err.kind = "unprepared";
+          err.details = prepDetails;
           throw err;
         }
 
@@ -98,7 +105,7 @@ export default function LoadingScreen({ files, profile, onDone, onError, onBack 
           const originals = new Map(names.map((name, i) => [name, files[i]]));
           if (!cancelled) {
             onDone(result, previewMap, {
-              unprepared, uploaded: compressed.map((f) => f.name), originals,
+              unprepared, uploaded: compressed.map((f) => f.name), originals, prepDetails,
             });
           }
         }, 360);

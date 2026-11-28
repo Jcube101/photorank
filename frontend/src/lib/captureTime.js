@@ -27,17 +27,19 @@ const NONE = Object.freeze({ time: null, orientation: null });
 
 /**
  * @param {Blob} file  The original, uncompressed photo.
- * @returns {Promise<{time: string|null, orientation: number|null}>}
+ * @returns {Promise<{time: string|null, orientation: number|null, readError?: unknown}>}
  *   `time` is "YYYY:MM:DD HH:MM:SS"; `orientation` is the EXIF value 1–8.
- *   Each is null if absent or unreadable.
+ *   Each is null if absent or unreadable. `readError` is what the browser
+ *   threw if it couldn't read the file at all, for the Details line.
  */
 export async function readPhotoTags(file) {
+  let buf;
   try {
-    const buf = await file.slice(0, SLICE_BYTES).arrayBuffer();
-    return parsePhotoTags(new DataView(buf));
-  } catch {
-    return NONE;
+    buf = await file.slice(0, SLICE_BYTES).arrayBuffer();
+  } catch (readError) {
+    return { ...NONE, readError };
   }
+  return parsePhotoTags(new DataView(buf));
 }
 
 /** Just the capture time ("YYYY:MM:DD HH:MM:SS"), or null. */
