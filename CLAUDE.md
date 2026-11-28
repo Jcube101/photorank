@@ -531,16 +531,18 @@ Override the API with `VITE_API_BASE` (default `https://photorank.job-joseph.com
 
 These cannot be relaxed for any reason:
 
-1. **Photos never persist.** Delete from disk immediately after scoring,
-   before the response is returned. Use try/finally to guarantee this.
+1. **Photos never persist**, except Full shoot's shrunk copies on the Pi
+   (rule 6). Delete from disk immediately after scoring, before the response
+   is returned. Use try/finally to guarantee this.
 2. **No logging of image content.** No filenames, sizes, EXIF, or pixel data
    in any log.
-3. **No caching.** Nothing persists between requests.
+3. **No caching.** Nothing persists between requests, except Full shoot's
+   shrunk copies (rule 6).
 4. **Strip EXIF before external calls.** Phone photos contain GPS coordinates.
    (Phase 2 responsibility — not yet implemented.)
 5. **Training consent is explicit.** If v2 ever collects data for training, it
    must be behind an explicit opt-in. Never assumed from usage.
-6. **Only two EXIF values ever leave the phone, each in its own field.**
+6. **Quick pick: only two EXIF values ever leave the phone, each in its own field.**
    - `capture_times`: each photo's `DateTimeOriginal`, for burst detection.
    - `orientations`: the EXIF Orientation (a number 2–8), **only** for a photo
      uploaded with its metadata stripped, so the server can turn it upright
@@ -557,6 +559,27 @@ These cannot be relaxed for any reason:
    decode) is not uploaded; the app names it. The server never logs, returns
    or stores capture times or orientations. Adding any other EXIF value needs
    the owner's approval.
+
+   **Full shoot** (`docs/V2-PLAN.md` §9.4, §9.5 and §9.8; approved by the
+   owner 2026-11-29):
+   - **No EXIF value leaves the phone.** Each photo goes up as a canvas
+     re-encode at a fixed 1.5 MP, never an original and never a stripped
+     original, with only its upload name and, for the final round, which set
+     it is in. The Pi rejects any upload that isn't one (pixel and byte
+     limits, and an allowlist of JPEG segments that leaves no room for
+     metadata).
+   - **The Pi keeps those shrunk copies, and nothing else, for at most 7
+     days** from the shoot's first upload; a systemd timer then deletes them.
+     "New shoot" deletes them at once (`DELETE /shoot/{id}`). They live in
+     `/var/lib/photorank/shoots/` (directory 0700, files 0600), named by a
+     hash, never by filename. No scores, notes, filenames or metadata are
+     stored with them, and no endpoint returns them. Originals never leave
+     the phone.
+   - **On the phone,** the shoot (shrunk copies, shortlisted originals,
+     results) is kept in IndexedDB for at most 7 days, so it can be reopened
+     within the week without uploading again, and is deleted at once on
+     "New shoot".
+   - Keeping anything longer, or anything else, needs the owner's approval.
 
 ---
 
