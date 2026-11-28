@@ -8,7 +8,7 @@
 - **One Phase B.** The old Phase B and C are merged and rewritten: §9 is the design, §10 the API, §11.2 the build steps (B0–B6). The old text is in Appendix A.
 - **A shortlist across the whole shoot.** A full shoot (about 20–300 photos, up to about 40 sets) becomes one ordered list. A dial cuts it at 5, 10 or 20 (default 10), and the shortlisted originals download to the phone as a zip. See §9.
 - **Two rounds.** The set round scores each set, one synchronous request per set. The final round ranks a pool of each set's top 2 (at most 60) in one Gemini call. A shoot of 40 photos or fewer skips the set round. See §9.3.
-- **The Pi keeps shrunk copies for 7 days.** 1.5 MP, no metadata, never originals. A systemd timer deletes them, or "New shoot" does at once. This changes the privacy rules; see §9.4 and §9.8.
+- **The Pi keeps shrunk copies for 7 days, and the phone keeps the shoot for 7 days.** The Pi's copies are 1.5 MP, with no metadata and never originals; a systemd timer deletes them. The phone keeps the shrunk copies, the results and the shortlisted originals. A shoot can then be reopened within the week without uploading anything again. "New shoot" deletes both at once. This changes the privacy rules; see §9.4, §9.5 and §9.8. (Phone retention changed from 24 h in the PR #27 review.)
 - **Out of scope:** HEIC, merge and split, profiles in shoot mode, and the rest of §9.11.
 
 **Decisions, 2026-11-26** (from the Phase A evaluation on Wat Arun; each is also
@@ -35,6 +35,8 @@ finds **set boundaries between adjacent frames**. This is a linear pass, not
 clustering. It then uploads **one set per request**, three at a time. The Pi
 scores each set with **both** face-region sharpness and one Gemini call (the
 **set round**, as in Phase A), and keeps the shrunk copies for up to 7 days.
+The phone keeps the shoot for 7 days too, so it can be reopened within the
+week.
 The phone then sends a pool of each set's top 2 photos, by ID only, for one
 more Gemini call that orders them by how worth posting each one is (the
 **final round**). The user cuts the list with a dial, adjusts it with stars,
@@ -461,7 +463,7 @@ capped. Whether Android's picker takes all 187 at once is untested (Q4).
 **2. Prepare, one photo at a time.** This extends `src/compress.js` and
 `src/lib/captureTime.js` (§5):
 - Read the first 128 KB once: `DateTimeOriginal` and `SubSecTimeOriginal`, `Orientation`, and the frame size from the JPEG's SOF header. No other tag, and never the GPS pointer.
-- **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Above 50 MP, or when the frame size can't be read, it is decoded with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`, so the browser can decode straight to the target size where it supports that.
+- **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Above 50 MP, or when the frame size can't be read, it is decoded with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`, so the browser can decode straight to the target size where it supports that. A 200 MP phone photo (199.7 MP) is therefore decoded, at the target size. *Confirmed by the owner 2026-11-29.*
 - **Shrink to a fixed 1.5 MP**, up or down: scale = √(1,500,000 ÷ (w × h)), JPEG quality 0.85, about 230 KB (§2). Every photo in a shoot is then scored at the same resolution. That matters because sharpness depends on it: one photo measures 2084 at 0.75 MP and 736 at 6 MP (LEARNINGS 2026-11-27). Quick pick keeps "at most 1.5 MP".
 - **No stripped-original fallback.** If the photo can't be re-encoded, it is left out and named, with each failed stage in Details (§9.8). Quick pick's fallback uploads the original JPEG with its metadata cut out. Here that would put a full-resolution copy on the Pi for 7 days, scored at another resolution (V2-REVIEW J2). So shoot mode never needs the `orientations` field, and never sends it.
 - From the same canvas: the 64 × 64 downscale for the dHash and HSV histogram (§7.2), and a 320 px thumbnail for the review screen.
@@ -540,7 +542,7 @@ are):
 
 - Gemini sees the photos as `photo_1` … `photo_N`, their positions, never filenames (LEARNINGS 2026-11-26). The prompt adds one line per set that has two photos in the pool, such as "Same set: photo_3, photo_4", built from the request's `set_id`s.
 - The reply is `{"order": [{"photo": "photo_7", "reason": "…"}, …]}` and must name every photo exactly once. Any other reply is retried like a parse failure, within the time budget (§10.4), and then fails. There is never a partial order.
-- No deterministic signal is mixed in. The set round already used them, and the final round is Gemini's holistic order across moments. Each photo's transparency is its reason, plus its set-round breakdown in a larger shoot.
+- No deterministic signal is mixed in. The set round already used them, and the final round is Gemini's holistic order across moments. Each photo's transparency is its reason, plus its set-round breakdown in a larger shoot. A small shoot has no set round, so the reason line is all it shows; *the owner accepted this on 2026-11-29.*
 
 **Timing.** Phase A measured about 3 s + 0.8 s per photo for sets of 2–13
 (§11.1). For 60 photos that extrapolates to about 50 s, plus the time to
@@ -580,7 +582,7 @@ only. Quick pick (`POST /rank`) still deletes every photo before it responds.
 | **Where** | `/var/lib/photorank/shoots/<shoot_id>/<key>.jpg`, where `key` is the first 32 hex characters of SHA-256 of `shoot_id + "/" + photo_id`. Naming files by this hash means no filename is ever written to disk; the server recomputes it from the IDs in each request. Each shoot directory also holds `.created`, written at its first upload, whose mtime is the shoot's age. |
 | **Permissions** | systemd `StateDirectory=photorank` with `StateDirectoryMode=0700` creates the directory, owned by the service user. `UMask=0077` makes every file 0600. Only the service user and root can read them. Several other services on this Pi run as the same user (checked 2026-11-29), so this does not isolate the copies from them. |
 | **Disk** | About 230 KB a photo (§2; the largest seen is 570 KB). Wat Arun is about 45 MB; 300 photos, 70–170 MB. Normally one shoot at a time, because "New shoot" deletes the last one. A hard cap, `SHOOT_STORE_MAX_BYTES` = 2 GB, makes uploads fail closed with 507 beyond it. The SD card has 21 GB free (checked 2026-11-29). |
-| **Lifetime** | At most 7 days after `.created`; nothing extends it. Deleted earlier by `DELETE /shoot/{id}`, which the phone sends on "New shoot" and when it clears the shoot after 24 h (§9.5). |
+| **Lifetime** | At most 7 days after `.created`; nothing extends it. That matches the phone, which keeps the shoot for 7 days so it can be reopened without uploading again (§9.5). Deleted earlier by `DELETE /shoot/{id}`, which the phone sends on "New shoot". |
 | **Sweep** | `photorank-sweep.timer` runs hourly with `Persistent=true`, so a run missed while the Pi was off happens at boot. It starts `photorank-sweep.service`, a oneshot running as the service user, which deletes every shoot whose `.created` is older than 7 days and then writes `.last_sweep`. The API runs the same function at startup. The unit files are committed under `deploy/` in B1. |
 | **PrivateTmp** | The store is deliberately **not** in `/tmp`. With `PrivateTmp=true` (V2-REVIEW J6, parked in §9.12), the service gets its own `/tmp`, which systemd wipes on every restart and therefore on every deploy. Every shoot would be lost mid-run, and the separate sweep service couldn't even see it. A `/var/lib` store is unaffected by the setting. Uploads still pass through `/tmp` while one request is parsed, as in v1, and are deleted in its `finally`. |
 | **If the timer fails** | (1) Startup still sweeps. (2) Every upload request sweeps first when `.last_sweep` is more than an hour old: one directory listing. (3) If a sweep itself fails, uploads fail closed (503 `sweep_failed`), and `GET /shoot/limits` reports `"sweep_ok": false`, which the app shows as "Pi cleanup is failing". A broken timer therefore never keeps photos quietly. To check: `systemctl list-timers photorank-sweep.timer` and `journalctl -u photorank-sweep`. |
@@ -608,7 +610,7 @@ alone is the fallback.
 |---|---|---|
 | `shoot` | `"current"` | `shoot_id`, created time, schema and grouping versions, status, each picked file's `(name, size, lastModified)`, the grouping, each set's status and result, the final order, the dial, stars, pick changes, and the run's Details log (§9.8) |
 | `photos` | `photo_id` | shrunk JPEG, thumbnail, capture time and its source, dHash, histogram, prepare status |
-| `originals` | `photo_id` | a copy of a shortlisted original |
+| `originals` | `photo_id` | a copy of an original that has been in the shortlist |
 | `meta` | `"pending_delete"` | shoot IDs whose `DELETE` hasn't reached the Pi yet. It outlives the shoot. |
 
 **Size estimate:**
@@ -629,18 +631,28 @@ the shoot when the phone runs low on space; if that is refused, Details says
 so and the run continues. Chrome lets one origin use a large share of the
 disk, so the quota shouldn't bind. B2 confirms it with all 187 photos.
 
-**Cleared** after 24 h, checked at launch and whenever the app returns to the
-upload screen (never mid-screen), or on **New shoot**. Clearing also sends
-`DELETE /shoot/{id}`, so the Pi's 7 days are a backstop rather than the norm.
-A `DELETE` that fails (offline, signed out) is kept in `pending_delete` and
-tried again at the next launch.
+**Kept for 7 days**, the same as the Pi's copies, so a shoot can be reopened
+within the week without uploading anything again. While one is stored, the
+upload screen offers it ("Your shoot from 29 Nov · 187 photos · Open").
+**New shoot** deletes it at once, on the phone and, with
+`DELETE /shoot/{id}`, on the Pi. A `DELETE` that fails (offline, signed out)
+is kept in `pending_delete` and tried again at the next launch. After 7 days
+the phone clears the shoot itself, checked at launch and whenever the app
+returns to the upload screen (never mid-screen). That clear is local: the
+Pi's own sweep removes its copies at the same age (§9.4). The phone's clock
+starts when the photos are picked, a few minutes before the Pi's first
+upload, so the phone's copy always goes first. *Changed from 24 h in the
+PR #27 review.*
 
 **Shortlisted originals are copied as they join the shortlist.** That happens
 when the final round returns (the dial's default top 10), when the dial
 widens, and when a photo is starred. The copy reads the bytes
 (`await file.arrayBuffer()`) and stores a new Blob, so it never depends on the
-picker's file handle. A photo that leaves the shortlist has its copy deleted.
-The zip therefore works even if Android has killed the app since. If the
+picker's file handle. *Confirmed by the owner 2026-11-29.* A copy stays until
+the shoot is deleted, even if its photo leaves the shortlist, so turning the
+dial back up days later needs no re-pick; the zip holds only the current
+shortlist. The zip therefore works even if Android has killed the app since,
+and for the whole week. If the
 handles are already gone when a photo joins the shortlist (the app was killed
 before the final round), the review screen says "Re-select your photos to add
 the originals". The re-pick is matched by `(name, size, lastModified)`, and
@@ -653,7 +665,7 @@ only shortlisted originals are copied.
 | Prepare | "Re-select your photos to continue (112 of 187 prepared)". File handles don't survive a kill. The re-pick is matched by `(name, size, lastModified)` and only unprepared photos are prepared. |
 | Set round | A set with a stored result is never sent again. Sets that were in flight are sent again, which is safe (§10.2). |
 | Final round | The final request is sent again (photo IDs only). |
-| Review | Exactly as left: dial, stars, pick changes. |
+| Review, or a finished shoot reopened within the 7 days | Exactly as left: dial, stars, pick changes, and the zip. Nothing is uploaded or ranked again. |
 
 A Web Lock (`navigator.locks`) lets only one tab run a shoot, so a second
 tab, or the sign-in tab (§9.8), never sends the same sets twice.
@@ -689,7 +701,7 @@ tab, or the sign-in tab (§9.8), never sends the same sets twice.
 - Quick pick's `rankPhotos` gets the same detection through the shared helper. v1 is otherwise unchanged.
 
 **Auto-update never reloads during a run.**
-- `src/lib/freshness.js` reloads only on the upload screen with nothing picked. Phase B adds a third condition: no shoot in phone storage. Everything else waits for **New shoot**. A reload would drop the in-memory file handles.
+- `src/lib/freshness.js` reloads only on the upload screen with nothing picked. Phase B adds a third condition: no run in progress (preparing, a set or final request outstanding, or a set still to send). A finished shoot kept for the week doesn't block updates, or a deploy could wait 7 days. Reloading during a run would drop the in-memory file handles. After a reload, a photo starred later whose original wasn't copied asks for a re-pick (§9.5).
 - Shoot-mode code is never loaded with `import()`. A deploy rebuilds `frontend/dist`, which deletes the old build's chunks, and the SPA fallback answers a missing chunk with `index.html`, so a lazy load mid-run would fail. Shoot mode ships in the entry bundle.
 - The service worker never reloads the page (there is no `controllerchange` handler). It stays that way.
 - A build that finds a stored shoot with a schema or grouping version it can't continue says so and offers **Start over**. It never guesses.
@@ -712,9 +724,9 @@ set's or the final round's status already shows them.
 | The shrunk 1.5 MP JPEG, with no metadata | Yes: to the Pi, which sends it to Gemini | On the Pi up to 7 days (§9.4). The Pi rejects any upload that isn't one (§10.1). |
 | Its upload name (`photo_id`, such as `DSC00045.JPG`) | Yes, as in v1 | Not stored: the Pi names files by a hash. Never logged. |
 | Which set a pool photo belongs to (`set_id`) | Yes, in the final request | Not stored. Gemini sees only "same set" lines between positions. |
-| Capture time, orientation, frame size, fingerprints, any other EXIF | No | In phone storage, 24 h |
-| Originals | No | Shortlisted copies in phone storage, 24 h. The zip is built on the phone. |
-| The Details log | No | With the shoot, 24 h |
+| Capture time, orientation, frame size, fingerprints, any other EXIF | No | In phone storage, up to 7 days |
+| Originals | No | Copies of shortlisted ones in phone storage, up to 7 days. The zip is built on the phone. |
+| The Details log | No | With the shoot, up to 7 days |
 
 Shoot mode sends neither `capture_times` (grouping happens on the phone) nor
 `orientations` (nothing stripped is uploaded), so in Full shoot no EXIF value
@@ -902,9 +914,8 @@ evaluation tell results from different prompts apart.
 ### 10.5 `DELETE /shoot/{shoot_id}`
 
 Deletes the shoot's directory and returns 204, also when there was nothing to
-delete. The phone sends it on **New shoot** and when it clears a shoot after
-24 h, each time after aborting its own requests for that shoot. One that fails
-is retried at the next launch (§9.5). In production `DELETE` is same-origin;
+delete. The phone sends it on **New shoot**, after aborting its own requests
+for that shoot. One that fails is retried at the next launch (§9.5). In production `DELETE` is same-origin;
 the dev server runs on another origin, so it needs `DELETE` added to the CORS
 `allow_methods`.
 
@@ -1026,7 +1037,7 @@ owner suggested.
 
 #### B2: Phone prepare, group and upload loop
 
-- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; the 24 h clear with `DELETE` and `pending_delete`; the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
+- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; the 7-day clear, and New shoot's `DELETE` with `pending_delete`; the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
 - **Gate (phone, with Wat Arun's 187 originals):**
   1. Pick all 187, in two picks if one isn't enough. Preparing finishes without a crash and the screen stays on.
   2. "Found 35 sets", with the same boundaries as the CLI (`core/group.py`), shown on a debug line.
@@ -1049,7 +1060,7 @@ owner suggested.
 #### B4: Review screen and dial
 
 - **Builds:** §9.6: the ranked list, the dial, stars, the sets view with each set's top 3 and pick changes, the viewer, and Left out.
-- **Gate (phone):** the dial at 5, 10 and 20 cuts the list; stars add and remove; changing a set's pick puts the new pick in place, marked; the viewer opens originals; the shortlist survives killing the app. Note how often you change a set's pick: it decides the Re-rank button (§9.3).
+- **Gate (phone):** the dial at 5, 10 and 20 cuts the list; stars add and remove; changing a set's pick puts the new pick in place, marked; the viewer opens originals; the shortlist survives killing the app; closing the app and reopening it the next day opens the shoot as you left it, with nothing uploaded again. Note how often you change a set's pick: it decides the Re-rank button (§9.3).
 - **Found out here:** whether many thumbnails at once need lazy loading.
 
 #### B5: Output
@@ -1227,7 +1238,7 @@ assumed so work isn't blocked. Owner review on 2026-10-03 marked each item
 4. **Picker limits on the target phone.** Does the Android photo picker allow 180 selected at once through `<input type=file multiple>`? Some devices cap a single selection (often around 100). *Assumed: additive selection covers it.* Needs a device test. **Phase B (2026-11-29):** still open; a second pick adds more, and step B2 finds out (§11.2).
 5. **DEFAULT ACCEPTED.** **Profiles in full shoot mode.** Should the user's profile (family/portrait/…) apply, for example blended as `face_sharpness w + (1−w) × profile`? Or is one fixed `SHOOT_WEIGHTS` set enough? *Assumed: fixed SHOOT_WEIGHTS for A–B.* **DECIDED (2026-11-29):** no profiles in shoot mode (§9.11).
 6. **DEFAULT ACCEPTED.** **Forced score spread in the Gemini prompt.** Keep or drop it for within-set scoring? *Decided by the §12.3 ablation.* **DECIDED (2026-11-26):** off in shoot mode. See §6.2.
-7. **DEFAULT ACCEPTED.** **IndexedDB retention.** Is 24h auto-purge the right TTL? Should a session be cleared automatically after the user exports the shortlist? **DECIDED (2026-11-29):** one shoot at a time, cleared after 24 h or on "New shoot", not on export (§9.5).
+7. **DEFAULT ACCEPTED.** **IndexedDB retention.** Is 24h auto-purge the right TTL? Should a session be cleared automatically after the user exports the shortlist? **DECIDED (2026-11-29):** one shoot at a time, kept 7 days (the same as the Pi) or until "New shoot", not cleared on export (§9.5).
 8. **DEFAULT ACCEPTED.** **Stars and export.** Should winners be starred by default, or nothing starred until the user acts? Is the shortlist output a filename list (to find originals), shared compressed copies, or shared originals? *Assumed: nothing starred by default, plus a "Star all winners" button. Copy filenames always, share where possible.* **DECIDED (2026-11-29):** the shortlist is the dial's cut plus stars (§9.6). The output is a zip of the shortlisted originals in rank order, with Share as a second button (§9.7). Copy filenames is dropped.
 9. **DEFAULT ACCEPTED.** **EXIF parser.** Use `exifr` lite (a new dependency, about 10 KB) or a hand-written JPEG APP1 reader (no dependency, JPEG-only)? *Leaning towards `exifr`.* **DECIDED (v1, 2026-11-27):** the hand-written reader (§5.1).
 10. **DEFAULT ACCEPTED.** **uvicorn workers.** Does the Pi's systemd unit run a single worker? In-memory job state needs one. Must verify before Phase B. **No longer needed (2026-11-26):** there is no in-memory job state with one set per request (J9, §10).
