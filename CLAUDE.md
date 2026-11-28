@@ -61,9 +61,16 @@ it did. Never show only a final number.
   `SHOOT_WEIGHTS` face_sharpness 0.1, expression / subject_focus /
   composition 0.3 each; forced spread off in shoot mode. Also decided
   2026-11-26: one set per synchronous request instead of the jobs API (J9),
-  and the results UI shows each set's top 3. **Next: Phase B** (API and
-  frontend for shoot mode); none of it is built yet. Design: `docs/V2-PLAN.md`; review and open decisions:
+  and the results UI shows each set's top 3. Design: `docs/V2-PLAN.md`; review and open decisions:
   `docs/V2-REVIEW.md`. Archetype 2 is now in scope for the CLI only.
+- **v2 Phase B "Full shoot" (phone + Pi): specified 2026-11-29, being built.**
+  Design `docs/V2-PLAN.md` §9, API §10, steps B0–B6 with gates §11.2. A shoot
+  becomes one ranked shortlist (set round, then a final round over each set's
+  top 2), downloaded as a zip of originals. The Pi keeps shrunk copies for 7
+  days (privacy rule 6). **B0 built** (2026-11-29): the labeller starts from an
+  existing key (`--key`) and marks a top 10 across the shoot (`top10` in the
+  key). Its gate is the owner's Wat Arun top 10. **Next: B1** (Pi storage, the
+  set endpoint, the sweep timer). Nothing on the phone or the API is built yet.
 
 ---
 
@@ -279,6 +286,11 @@ PYTHONPATH=. ./venv/bin/python core/rank.py --mode shoot --input /path/to/shoot 
 # Writes output/labeller/ (git-ignored); serve it on localhost only.
 PYTHONPATH=. ./venv/bin/python scripts/label_shoot.py --input input/wat_arun --out output/labeller/
 python3 -m http.server 8765 --bind 127.0.0.1 --directory output/labeller
+
+# Start from an existing key instead (its sets, picks and top 10), e.g. to mark
+# the top 10 you would post from the whole shoot (Top 10 mode on the page).
+PYTHONPATH=. ./venv/bin/python scripts/label_shoot.py --input input/wat_arun \
+  --key eval/wat_arun/answer_key.json --out output/labeller/
 
 # Evaluate shoot mode against an answer key (format: eval/README.md).
 # --stage grouping makes no Gemini calls; scores are cached in output/.
@@ -652,7 +664,8 @@ cd ~/projects/photorank && git checkout pre-pr-<number> && (cd frontend && npm c
 - `core/shoot.py:run_shoot()` — group and score a whole shoot; per-group failure isolation
 - `core/score_vision.py:build_system_instruction()` — assembles the prompt; `prompt_mode="shoot"` and `force_spread`
 - `scripts/eval_shoot.py` — answer-key evaluation harness with a score cache
-- `scripts/label_shoot.py` — labelling page builder; page logic in `scripts/labeller/core.js`, whose `validateKey()` mirrors `eval_shoot.py:resolve_key()` (tests check both agree)
+- `scripts/label_shoot.py` — labelling page builder (`--key` starts from an existing key, `key_start()`); page logic in `scripts/labeller/core.js`, whose `validateKey()` mirrors `eval_shoot.py:resolve_key()`, `top10` included (tests check both agree)
+- `scripts/eval_shoot.py:resolve_top10()` — a key's top 10 as full photo ids, or None; `TOP10_SIZE` is 10
 - `api/main.py:rank_endpoint()` — FastAPI POST /rank handler; saves uploads, auto-detects mode, calls ingest → score → rank, cleans up
 - `api/main.py:_photo_ids()` — photo_id per upload: the filename exactly as sent; only a missing or repeated name changes
 - `api/main.py:_auto_detect_mode()` — 'burst' if ≤6 photos all have capture times within 10 s, else 'set'; each time comes from the `capture_times` field, else the file's EXIF (Exif IFD, via `core/group.py:read_capture_time`)

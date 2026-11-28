@@ -50,6 +50,7 @@ from core.shoot import rank_group
 
 CACHE_VERSION = 1
 V1_BLUR_GATE  = 100.0
+TOP10_SIZE    = 10      # a key's top10 names this many photos, or all of a smaller shoot
 
 # Threshold values tried by the grouping sweep. 65 and 1.01 are out of range
 # for dh and dc, so they switch that signal off in rule 3.
@@ -106,7 +107,9 @@ def resolve_key(key: dict, ordered_ids: list[str]) -> list[dict]:
     Check the key against the photos and expand it.
 
     Sets must cover every photo, contiguously, in shooting order, with no
-    overlaps, and each needs exactly one pick inside the set.
+    overlaps, and each needs exactly one pick inside the set. An optional
+    "top10" must name TOP10_SIZE different photos of the shoot (all of them
+    if it has fewer); resolve_top10() returns it.
 
     Returns [{"set", "photo_ids", "pick", "acceptable"}] with full photo ids.
     Raises ValueError listing every problem found.
@@ -164,12 +167,47 @@ def resolve_key(key: dict, ordered_ids: list[str]) -> list[dict]:
             f"{len(ordered_ids) - expected_start} photo(s) after the last set are uncovered "
             f"(from {_stem(ordered_ids[expected_start])})"
         )
+    problems += _top10_problems(key.get("top10"), index, len(ordered_ids))
     declared = key.get("photo_count")
     if declared is not None and declared != len(ordered_ids):
         problems.append(f"photo_count is {declared} but the input has {len(ordered_ids)} photos")
     if problems:
         raise ValueError("Answer key problems:\n  " + "\n  ".join(problems))
     return resolved
+
+
+def _top10_problems(top, index: dict[str, int], photo_count: int) -> list[str]:
+    """What's wrong with a key's top10. scripts/labeller/core.js:top10Problems() mirrors it."""
+    if top is None:
+        return []
+    if not isinstance(top, list) or not all(isinstance(name, str) for name in top):
+        return ["top10 must be a list of photo names"]
+    problems = []
+    unknown = [name for name in top if name not in index]
+    if unknown:
+        problems.append(f"top10: not in the input folder: {unknown}")
+    repeated = sorted({name for name in top if top.count(name) > 1})
+    if repeated:
+        problems.append(f"top10 lists {repeated} more than once")
+    need = min(TOP10_SIZE, photo_count)
+    if len(top) != need:
+        problems.append(f"top10 has {len(top)} photos; it needs {need}")
+    return problems
+
+
+def resolve_top10(key: dict, ordered_ids: list[str]) -> list[str] | None:
+    """
+    The key's top10 as full photo ids in shooting order, or None if it has none.
+
+    Raises ValueError if the top10 is invalid (resolve_key() checks it too).
+    """
+    index = {_stem(pid): i for i, pid in enumerate(ordered_ids)}
+    problems = _top10_problems(key.get("top10"), index, len(ordered_ids))
+    if problems:
+        raise ValueError("Answer key problems:\n  " + "\n  ".join(problems))
+    if key.get("top10") is None:
+        return None
+    return [ordered_ids[i] for i in sorted(index[name] for name in key["top10"])]
 
 
 # ---------------------------------------------------------------------------

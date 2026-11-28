@@ -6,6 +6,11 @@ scratch.
     PYTHONPATH=. ./venv/bin/python scripts/label_shoot.py \\
         --input input/wat_arun --out output/labeller/
 
+    # Start from an existing key (its sets, picks and top10) instead of the
+    # proposal, e.g. to mark a top 10 on a shoot that is already labelled:
+    PYTHONPATH=. ./venv/bin/python scripts/label_shoot.py \\
+        --input input/wat_arun --key eval/wat_arun/answer_key.json
+
 Writes to --out (keep it under the git-ignored output/):
   index.html   one self-contained page: CSS, JS and data inline, no network
   thumbs/      ~400 px JPEGs, orientation applied, no EXIF
@@ -41,7 +46,13 @@ from PIL import Image, ImageOps
 
 from core.group import group_photos
 from core.ingest import collect_images
-from scripts.eval_shoot import Cache, load_features
+from scripts.eval_shoot import (
+    Cache,
+    load_features,
+    load_key,
+    resolve_key,
+    resolve_top10,
+)
 
 ASSETS        = Path(__file__).parent / "labeller"
 PAGE_VERSION  = 1
@@ -126,6 +137,29 @@ def _digest(items: list[str]) -> str:
     return hashlib.sha256("|".join(items).encode()).hexdigest()[:12]
 
 
+def key_start(key: dict, ordered_ids: list[str]) -> dict:
+    """
+    The page's starting state from an existing answer key, so its sets, picks
+    and top10 are corrected rather than labelled again.
+
+    Returns {"starts", "picks", "top10", "acceptable"} in photo ids (the page's
+    state, scripts/labeller/core.js), plus each set's "acceptable" near-ties
+    keyed "first|last", which the page keeps for any set left as it was.
+    Raises ValueError if the key doesn't fit the photos.
+    """
+    sets = resolve_key(key, ordered_ids)
+    return {
+        "starts": [s["photo_ids"][0] for s in sets[1:]],
+        "picks":  [s["pick"] for s in sets],
+        "top10":  resolve_top10(key, ordered_ids) or [],
+        "acceptable": {
+            f"{Path(s['photo_ids'][0]).stem}|{Path(s['photo_ids'][-1]).stem}":
+                [Path(a).stem for a in s["acceptable"]]
+            for s in sets if s["acceptable"]
+        },
+    }
+
+
 def page_data(
     grouping: dict,
     features: list[dict],
@@ -134,13 +168,15 @@ def page_data(
     thumb_sizes: dict[str, tuple[int, int]],
     has_large: bool,
     generated: str = "",
+    start: dict | None = None,
 ) -> dict:
     """
     Everything the page needs, from group_photos() output.
 
     Holds photo names, capture time of day, the gap to the previous photo,
     and the proposed boundaries with their reasons and distances. Holds no
-    scores or rankings.
+    scores or rankings. `start` is key_start()'s state when labelling starts
+    from an existing key; None starts from the proposal.
     """
     by_id   = {f["photo_id"]: f for f in features}
     ordered = [pid for g in grouping["groups"] for pid in g["photo_ids"]]
@@ -187,6 +223,10 @@ def page_data(
         "proposal_hash":    _digest([p["start"] for p in proposal]),
         "photos":           photos,
         "proposal":         proposal,
+        # Progress started from a key is saved apart from progress started
+        # from the proposal, and apart from progress on a different key.
+        "start":            start,
+        "start_hash":       None if start is None else _digest([json.dumps(start, sort_keys=True)]),
     }
 
 
@@ -229,9 +269,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", "-i", required=True, help="Folder of the shoot's photos")
     parser.add_argument("--out", "-o", default="output/labeller",
                         help="Output folder (default output/labeller)")
+    parser.add_argument("--key", "-k", default=None,
+                        help="Start from this answer key's sets, picks and top10 instead of the proposal")
     parser.add_argument("--shoot", default=None,
-                        help="Shoot name written into the key (default: the input folder's name)")
-    parser.add_argument("--camera", default=None, help="Free-text camera note for the key (optional)")
+                        help="Shoot name written into the key (default: the key's, else the input folder's name)")
+    parser.add_argument("--camera", default=None,
+                        help="Free-text camera note for the key (default: the key's, if any)")
     parser.add_argument("--cache", default=None,
                         help="Feature cache (default output/eval_<shoot>_scores.json, shared with eval_shoot.py)")
     parser.add_argument("--thumb", type=int, default=400,
@@ -244,9 +287,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.large and args.large < args.thumb:
         parser.error("--large must be 0 or at least --thumb")
 
-    shoot = args.shoot or Path(args.input).resolve().name
-    out   = Path(args.out)
+    out = Path(args.out)
     try:
+        key    = load_key(args.key) if args.key else None
+        shoot  = args.shoot or (key or {}).get("shoot") or Path(args.input).resolve().name
+        camera = args.camera or (key or {}).get("camera")
         paths = collect_images(args.input)
         if not paths:
             raise ValueError(f"No supported images found in: {args.input}")
@@ -261,6 +306,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     grouping = group_photos(features)
+    start = None
+    if key is not None:
+        try:
+            start = key_start(key, [pid for g in grouping["groups"] for pid in g["photo_ids"]])
+        except ValueError as e:
+            print(f"[label] error: {args.key} doesn't fit these photos.\n{e}", file=sys.stderr)
+            return 1
 
     manifest_path = out / "images.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
@@ -278,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest_path.write_text(json.dumps(manifest))
 
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
-    data = page_data(grouping, features, shoot, args.camera, thumbs, bool(args.large), generated)
+    data = page_data(grouping, features, shoot, camera, thumbs, bool(args.large), generated, start)
     page = out / "index.html"
     page.write_text(render_html(data))
 
@@ -288,6 +340,12 @@ def main(argv: list[str] | None = None) -> int:
         f"(order: {grouping['order']}; time sources: {sources})",
         file=sys.stderr,
     )
+    if start is not None:
+        print(
+            f"[label] starting from {args.key}: {len(start['picks'])} sets, "
+            f"top 10 {'included' if start['top10'] else 'not marked yet'}",
+            file=sys.stderr,
+        )
     print(
         f"[label] images written: {thumbs_written} thumbnail(s), {large_written} viewer image(s); "
         "the rest were current",

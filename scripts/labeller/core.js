@@ -8,7 +8,10 @@
  * State is held in photo ids, not indices, so saved progress survives a
  * rebuild of the page:
  *   starts  ids of photos that begin a set. Never the first photo.
- *   picks   ids of picked photos. The UI keeps at most one per set.
+ *   picks   ids of picked photos. The UI keeps at most one per set. A
+ *           one-photo set without one is picked by its photo (effectivePicks).
+ *   top10   ids of the photos you would post from the whole shoot, at most
+ *           topSize() of them (docs/V2-PLAN.md §9.9). Optional in the key.
  *
  * The exported key follows eval/README.md (docs/V2-PLAN.md §12.1).
  * validateKey() mirrors scripts/eval_shoot.py:resolve_key(), which the
@@ -16,6 +19,13 @@
  */
 (function (root) {
   "use strict";
+
+  /** A complete top 10 has this many photos, or every photo of a smaller shoot. */
+  const TOP_SIZE = 10;
+
+  function topSize(photoIds) {
+    return Math.min(TOP_SIZE, photoIds.length);
+  }
 
   /** Filename without its extension, as Python's Path(name).stem. */
   function stem(id) {
@@ -63,6 +73,7 @@
     return {
       starts: clean(state && state.starts).filter((id) => id !== photoIds[0]),
       picks: clean(state && state.picks),
+      top10: clean(state && state.top10).slice(0, topSize(photoIds)),
     };
   }
 
@@ -75,7 +86,7 @@
   function split(state, photoIds, photoId) {
     const i = photoIds.indexOf(photoId);
     if (i <= 0 || state.starts.includes(photoId)) return state;
-    return { starts: byPosition(photoIds, [...state.starts, photoId]), picks: state.picks.slice() };
+    return { ...state, starts: byPosition(photoIds, [...state.starts, photoId]), picks: state.picks.slice() };
   }
 
   /**
@@ -90,7 +101,7 @@
     const merged = sets[setIndexOf(sets, photoIds.indexOf(startId))];
     const inside = picksIn(photoIds, state.picks, merged);
     const picks = inside.length > 1 ? state.picks.filter((id) => !inside.includes(id)) : state.picks.slice();
-    return { starts, picks };
+    return { ...state, starts, picks };
   }
 
   /** Make photoId the pick of its set, replacing any other pick in that set. */
@@ -100,7 +111,31 @@
     const sets = setsOf(photoIds, state.starts);
     const inside = picksIn(photoIds, state.picks, sets[setIndexOf(sets, i)]);
     const picks = state.picks.filter((id) => !inside.includes(id));
-    return { starts: state.starts.slice(), picks: byPosition(photoIds, [...picks, photoId]) };
+    return { ...state, starts: state.starts.slice(), picks: byPosition(photoIds, [...picks, photoId]) };
+  }
+
+  /**
+   * The picks as the key will have them: the labeller's, plus the only photo
+   * of each one-photo set that has no pick, since that photo is the only pick
+   * it can have. An all-unique shoot then needs only its top 10.
+   */
+  function effectivePicks(photoIds, state) {
+    const picks = new Set(state.picks);
+    for (const set of setsOf(photoIds, state.starts)) {
+      if (set.end - set.start === 1 && picksIn(photoIds, state.picks, set).length === 0) {
+        picks.add(photoIds[set.start]);
+      }
+    }
+    return byPosition(photoIds, [...picks]);
+  }
+
+  /** Add photoId to the top 10, or take it out. Adding to a full top 10 changes nothing. */
+  function toggleTop(state, photoIds, photoId) {
+    if (!photoIds.includes(photoId)) return state;
+    const top = Array.isArray(state.top10) ? state.top10 : [];
+    if (top.includes(photoId)) return { ...state, top10: top.filter((id) => id !== photoId) };
+    if (top.length >= topSize(photoIds)) return state;
+    return { ...state, top10: byPosition(photoIds, [...top, photoId]) };
   }
 
   /**
@@ -123,8 +158,9 @@
 
   /**
    * Check an answer key against the photos, as resolve_key() does: sets in
-   * shooting order cover every photo with no gaps or overlaps, and each pick
-   * (and any "acceptable" frame) sits inside its set.
+   * shooting order cover every photo with no gaps or overlaps, each pick
+   * (and any "acceptable" frame) sits inside its set, and a "top10", if
+   * present, names topSize() different photos of the shoot.
    *
    * Returns a list of {set, message}; empty means valid. `set` is the 1-based
    * position of the offending set, or null for a problem with the whole key.
@@ -173,6 +209,7 @@
         message: `${photoIds.length - expected} photo(s) after the last set are uncovered (from ${stem(photoIds[expected])})`,
       });
     }
+    problems.push(...top10Problems(key.top10, index, photoIds.length));
     if (key.photo_count !== undefined && key.photo_count !== null && key.photo_count !== photoIds.length) {
       problems.push({ set: null, message: `photo_count is ${key.photo_count} but the shoot has ${photoIds.length} photos` });
     }
@@ -186,24 +223,56 @@
    */
   function buildKey(meta, photoIds, state) {
     const problems = [];
+    const allPicks = effectivePicks(photoIds, state);
+    const acceptable = (meta && meta.acceptable) || {};
     const sets = setsOf(photoIds, state.starts).map((set, n) => {
-      const picks = picksIn(photoIds, state.picks, set);
+      const picks = picksIn(photoIds, allPicks, set);
       const label = `Set ${n + 1} (${rangeLabel(photoIds, set)})`;
       if (picks.length === 0) problems.push({ set: n + 1, message: `${label} has no pick` });
       if (picks.length > 1) problems.push({ set: n + 1, message: `${label} has ${picks.length} picks; keep one` });
-      return {
+      const entry = {
         set: n + 1,
         first: stem(photoIds[set.start]),
         last: stem(photoIds[set.end - 1]),
         pick: picks.length === 1 ? stem(picks[0]) : null,
       };
+      // Near-ties from a loaded key, kept for any set the labeller left as it was.
+      const near = acceptable[entry.first + "|" + entry.last];
+      if (Array.isArray(near) && near.length) entry.acceptable = near.slice();
+      return entry;
     });
+
+    const top = Array.isArray(state.top10) ? state.top10 : [];
+    const need = topSize(photoIds);
+    if (top.length && top.length !== need) {
+      problems.push({
+        set: null,
+        message: `The top 10 has ${top.length} of ${need} photos. Mark ${need - top.length} more, or clear it to export without one.`,
+      });
+    }
 
     const key = { shoot: meta.shoot };
     if (meta.camera) key.camera = meta.camera;
     key.photo_count = photoIds.length;
+    if (top.length) key.top10 = byPosition(photoIds, top).map(stem);   // shooting order
     key.sets = sets;
     return { key, problems: problems.length ? problems : validateKey(key, photoIds) };
+  }
+
+  /** What's wrong with a key's top10, mirroring eval_shoot.py:_top10_problems(). */
+  function top10Problems(top, index, photoCount) {
+    if (top === undefined || top === null) return [];
+    if (!Array.isArray(top) || top.some((name) => typeof name !== "string")) {
+      return [{ set: null, message: "top10 must be a list of photo names" }];
+    }
+    const problems = [];
+    const unknown = top.filter((name) => !index.has(name));
+    if (unknown.length) problems.push({ set: null, message: `top10: not in the input folder: ${unknown.join(", ")}` });
+    const repeated = [...new Set(top.filter((name, i) => top.indexOf(name) !== i))];
+    if (repeated.length) problems.push({ set: null, message: `top10 lists ${repeated.join(", ")} more than once` });
+    const need = Math.min(TOP_SIZE, photoCount);
+    if (top.length !== need) problems.push({ set: null, message: `top10 has ${top.length} photos; it needs ${need}` });
+    return problems;
   }
 
   /** JSON text for a key, one line per set, like the example in eval/README.md. */
@@ -215,8 +284,8 @@
   }
 
   const api = {
-    stem, setsOf, setIndexOf, normalize, split, mergeWithPrevious, choosePick,
-    corrections, rangeLabel, validateKey, buildKey, formatKey,
+    TOP_SIZE, topSize, stem, setsOf, setIndexOf, normalize, split, mergeWithPrevious, choosePick,
+    effectivePicks, toggleTop, corrections, rangeLabel, validateKey, buildKey, formatKey,
   };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.LabelCore = api;
