@@ -11,6 +11,17 @@
 // Android phone: "createImageBitmap" rejects every photo, and "imgDecode"
 // makes HTMLImageElement.decode() reject too (an <img> still displays).
 //
+// `unreadable: [names]` makes those picked files unreadable, as a file the
+// browser can no longer read is: every read of it fails (its bytes, a slice,
+// createImageBitmap, an <img> of its object URL), with the errors Chrome gives.
+// Other files read normally.
+//
+// For a message screen and for the results notice it reports the "Details"
+// line (components/PrepDetails.jsx): closed at first, then opened with a tap.
+// For each POST /rank it records the form's field names, and which of the
+// strings in `mustNotSend` its body contains, so a test can check that nothing
+// about a failure was sent.
+//
 // `redeploy: {dist}` simulates a deploy while the app stays open, as an
 // installed PWA does on Android: after the results, it points the served
 // index.html at a new bundle name, brings the page "back to the front", taps
@@ -53,6 +64,64 @@ if (broken.has("imgDecode")) {
       Promise.reject(new DOMException("The source image cannot be decoded.", "EncodingError"));
   });
 }
+if (spec.unreadable?.length) {
+  await context.addInitScript((names) => {
+    const bad = new WeakSet(); // blobs sliced from an unreadable file
+    const badUrls = new Set(); // object URLs of unreadable files
+    const isBad = (b) => bad.has(b) || (b instanceof File && names.includes(b.name));
+    const slice = Blob.prototype.slice;
+    Blob.prototype.slice = function (...args) {
+      const part = slice.apply(this, args);
+      if (isBad(this)) bad.add(part);
+      return part;
+    };
+    const arrayBuffer = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () {
+      if (!isBad(this)) return arrayBuffer.call(this);
+      return Promise.reject(new DOMException(
+        "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
+        "NotReadableError",
+      ));
+    };
+    const createBitmap = window.createImageBitmap;
+    window.createImageBitmap = function (source, ...args) {
+      if (source instanceof Blob && isBad(source)) {
+        return Promise.reject(new DOMException("The source image could not be decoded.", "InvalidStateError"));
+      }
+      return createBitmap.call(this, source, ...args);
+    };
+    const createUrl = URL.createObjectURL;
+    URL.createObjectURL = function (obj) {
+      const url = createUrl.call(URL, obj);
+      if (obj instanceof Blob && isBad(obj)) badUrls.add(url);
+      return url;
+    };
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function () {
+      if (badUrls.has(this.src)) {
+        return Promise.reject(new DOMException("The source image cannot be decoded.", "EncodingError"));
+      }
+      return decode.call(this);
+    };
+  }, spec.unreadable);
+}
+// The "Details" line inside `root`, or null if it has none.
+await context.addInitScript(() => {
+  window.__prepDetails = (root) => {
+    const d = root.querySelector(".prep-details");
+    if (!d) return null;
+    return {
+      summary: d.querySelector("summary").textContent,
+      openAtFirst: d.open,
+      photos: [...d.querySelectorAll(".pd-photo")].map((p) => ({
+        name: p.querySelector(".pd-name").textContent,
+        file: p.querySelector(".pd-file").textContent,
+        steps: [...p.querySelectorAll(".pd-steps li")].map((li) => li.textContent),
+      })),
+      browser: d.querySelector(".pd-browser").textContent,
+    };
+  };
+});
 const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (err) => errors.push(err.message));
@@ -62,9 +131,27 @@ page.on("pageerror", (err) => errors.push(err.message));
 let mode = null;
 let response = null;
 let rankRequests = 0;
+// Per POST /rank: its form field names, and which of spec.mustNotSend appear
+// anywhere in its body.
+const rankForms = [];
 page.on("request", (req) => {
-  if (req.method() === "POST" && new URL(req.url()).pathname === "/rank") rankRequests += 1;
+  if (req.method() === "POST" && new URL(req.url()).pathname === "/rank") {
+    rankRequests += 1;
+    const body = req.postDataBuffer()?.toString("latin1") ?? "";
+    rankForms.push({
+      fields: [...body.matchAll(/name="([^"]+)"/g)].map((m) => m[1]),
+      sent: (spec.mustNotSend ?? []).filter((text) => body.includes(text)),
+    });
+  }
 });
+
+// Tap the Details line in `selector` open; true if its content then shows.
+async function openDetails(selector) {
+  const summary = page.locator(`${selector} .prep-details summary`);
+  if (!(await summary.count())) return null;
+  await summary.click();
+  return page.locator(`${selector} .prep-details .pd-body`).isVisible();
+}
 page.on("response", async (res) => {
   if (res.request().method() === "POST" && new URL(res.url()).pathname === "/rank") {
     response = await res.json().catch(() => null);
@@ -77,13 +164,14 @@ page.on("response", async (res) => {
 async function readResults() {
   await page.waitForSelector(".hero-card, .message-screen", { timeout: 60_000 });
   if (await page.locator(".message-screen").count()) {
-    return {
-      message: await page.locator(".message-screen").evaluate((m) => ({
-        eyebrow: m.querySelector(".ms-eyebrow").textContent,
-        title: m.querySelector(".ms-title").textContent,
-        body: m.querySelector(".ms-body").textContent,
-      })),
-    };
+    const message = await page.locator(".message-screen").evaluate((m) => ({
+      eyebrow: m.querySelector(".ms-eyebrow").textContent,
+      title: m.querySelector(".ms-title").textContent,
+      body: m.querySelector(".ms-body").textContent,
+    }));
+    const details = await page.locator(".message-screen").evaluate((m) => window.__prepDetails(m));
+    if (details) details.opens = await openDetails(".message-screen");
+    return { message, details };
   }
   // Every image loads, or fails and is swapped for the placeholder. A broken
   // image that stays on screen times out here and is reported as "broken".
@@ -137,8 +225,15 @@ async function readResults() {
       rankedBy: document.querySelector(".hero-card .label-main").textContent,
       saveEnabled: !save.disabled,
       saveLook: { opacity: Number(style.opacity), cursor: style.cursor },
-      notice: document.querySelector(".prep-notice")?.textContent ?? null,
+      notice: [...(document.querySelector(".prep-notice")?.children ?? [])]
+        .filter((e) => !e.matches(".prep-details")).map((e) => e.textContent).join("") || null,
+      noticeDetails: document.querySelector(".prep-notice")
+        ? window.__prepDetails(document.querySelector(".prep-notice"))
+        : null,
     };
+  }).then(async (out) => {
+    if (out.noticeDetails) out.noticeDetails.opens = await openDetails(".prep-notice");
+    return out;
   });
 }
 
@@ -152,7 +247,7 @@ await page.setInputFiles(
 await page.getByRole("button", { name: `Rank ${spec.files.length} photos` }).click();
 const fresh = await readResults();
 if (fresh.message) {
-  console.log(JSON.stringify({ mode, response, rankRequests, fresh, switcher: null, restored: null, errors }));
+  console.log(JSON.stringify({ mode, response, rankRequests, rankForms, fresh, switcher: null, restored: null, errors }));
   await browser.close();
   process.exit(0);
 }
@@ -298,5 +393,5 @@ if (spec.redeploy) {
   redeploy.afterResume = await running();
 }
 
-console.log(JSON.stringify({ mode, response, rankRequests, fresh, switcher, restored, redeploy, viewer, errors }));
+console.log(JSON.stringify({ mode, response, rankRequests, rankForms, fresh, switcher, restored, redeploy, viewer, errors }));
 await browser.close();

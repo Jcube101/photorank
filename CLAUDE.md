@@ -457,6 +457,14 @@ near-black `--ink`, olive `--accent`).
   screen names it ("Couldn't prepare … for upload"), or the error screen does
   if fewer than 2 photos are left. The cards (`components/Photo.jsx`) show the
   gradient placeholder when an image won't load.
+- **"Couldn't prepare" always says why, on the phone.** `compressImage` records
+  every stage that fails (`failures`: decode via `createImageBitmap`, via
+  `<img>`, canvas re-encode, reading the bytes, the stripper's reason). A
+  collapsible **Details** line (`components/PrepDetails.jsx`) under the notice
+  and on the error screen shows each, in the browser's own words, with the
+  file's type and size and the browser version. It is in memory only and never
+  sent, logged or stored. Ask the owner for it whenever a photo fails to
+  prepare: USB debugging may be impossible (LEARNINGS 2026-11-28).
 - **Every picked photo is on screen.** The API returns each upload exactly
   once, in `ranked` or in `left_out` with a reason (`unreadable` or
   `unscorable`; `api/main.py:_left_out`, SPECS §6.1). The results
@@ -496,7 +504,11 @@ near-black `--ink`, olive `--accent`).
   restore; `blob:` previews can't survive the kill, so a restored screen falls
   back to gradient placeholders and disables "Save winner".
 - **PWA:** `public/manifest.webmanifest` + `public/sw.js` (offline app shell;
-  **never caches `/rank`**). Add-to-Home-Screen prompt fires after the first
+  **never caches `/rank`**). The manifest link must keep
+  `crossorigin="use-credentials"`: Cloudflare Access guards every path, and a
+  manifest fetched without cookies gets the Access login page, so Chrome says
+  "This app cannot be installed" (`tests/test_pwa_install.py`; LEARNINGS
+  2026-11-28). Never fix it by exempting paths from Access. Add-to-Home-Screen prompt fires after the first
   successful ranking (`src/usePwaInstall.js`). The API sends the shell
   (everything outside `assets/`) with `Cache-Control: no-cache`, so a deploy
   reaches an installed PWA on its next launch (`api/main.py:_SpaStaticFiles`).
@@ -630,8 +642,9 @@ cd ~/projects/photorank && git checkout pre-pr-<number> && (cd frontend && npm c
 - `frontend/src/lib/freshness.js:newerBuildDeployed()` — does the deployed shell load a different bundle than this page?
 - `frontend/src/components/PhotoViewer.jsx` — full-screen viewer: originals at full resolution, pinch/swipe, keyboard
 - `frontend/src/lib/notes.js:fallbackNotes()` — one note per photo without a Gemini note, each true for its photo; `noteClaims()` is the same as data (tested)
-- `frontend/src/compress.js:compressImage()` — ~1.5 MP JPEG re-encode (`createImageBitmap`, else an `<img>`); on failure the JPEG with its metadata stripped; else `unprepared` (not uploaded)
-- `frontend/src/lib/stripJpeg.js:stripJpegMetadata()` — keeps only the segments a decoder needs (allowlist) and nothing after EOI; null if it can't
+- `frontend/src/compress.js:compressImage()` — ~1.5 MP JPEG re-encode (`createImageBitmap`, else an `<img>`); on failure the JPEG with its metadata stripped; else `unprepared` (not uploaded); `failures` lists every stage that failed
+- `frontend/src/lib/stripJpeg.js:stripJpegMetadata()` — keeps only the segments a decoder needs (allowlist) and nothing after EOI; null if it can't (`stripJpeg()` also says why)
+- `frontend/src/components/PrepDetails.jsx` — the "Details" line for photos that couldn't be prepared: each failed stage in the browser's words (wording in `lib/unprepared.js`)
 - `api/main.py:_run_burst()` — burst scoring sub-routine (called after EXIF stripping by ingest)
 - `api/main.py:_run_set()` — set mode scoring sub-routine (deterministic → Gemini → merge → rank)
 

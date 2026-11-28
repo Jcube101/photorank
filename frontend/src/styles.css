@@ -1381,6 +1381,55 @@ body {
 }
 
 /* ---------- Generic centered message (errors, offline-at-rank) ---------- */
+/* The "Details" line for photos that couldn't be prepared (PrepDetails.jsx). */
+.prep-details {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.message-screen .prep-details {
+  margin-top: -8px;
+}
+.prep-details summary {
+  cursor: pointer;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  padding: 4px 0;
+}
+.prep-details .pd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.prep-details .pd-name {
+  font-weight: 500;
+  color: var(--ink);
+}
+.prep-details .pd-file,
+.prep-details .pd-browser {
+  color: var(--muted);
+}
+.prep-details .pd-steps {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.prep-details .pd-stage {
+  color: var(--muted);
+}
+
 .message-screen {
   flex: 1;
   display: flex;

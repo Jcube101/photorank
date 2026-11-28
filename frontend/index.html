@@ -15,7 +15,11 @@
     <meta name="apple-mobile-web-app-title" content="PhotoRank" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
 
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- crossorigin="use-credentials" is required: Cloudflare Access guards the
+         whole domain, and browsers fetch a manifest WITHOUT cookies unless
+         told otherwise, so Access answered with its login page and Chrome
+         said "This app cannot be installed" (LEARNINGS 2026-11-28). -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <link rel="icon" type="image/png" href="/icons/icon-192.png" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />

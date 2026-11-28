@@ -129,14 +129,16 @@ def _jpeg(width: int, seed: int) -> bytes:
 def _drive(site: str, tmp_path: Path, monkeypatch, mode: str | None,
            photos: list[tuple[str, bytes]] | None = None, gemini=_fake_gemini,
            breaks: tuple[str, ...] = (), redeploy: Path | None = None,
-           viewer: bool = False) -> dict:
+           viewer: bool = False, unreadable: tuple[str, ...] = (),
+           must_not_send: tuple[str, ...] = ()) -> dict:
     """
     Upload `photos` [(name, bytes) or (name, bytes, MIME type)] (default: NAMES
     at WIDTHS) and read the results screen. `mode` forces the server's choice; None lets it decide.
     `gemini` stands in for score_photos. `breaks` makes the page's decoders
     fail, and `redeploy` (the served dist) deploys a new build while the app
-    stays open, and `viewer` drives the full-screen viewer (see
-    tests/e2e/results_photos.mjs).
+    stays open, and `viewer` drives the full-screen viewer. `unreadable`
+    names picked files the browser can't read at all, and `must_not_send` is
+    text each /rank body is checked for (see tests/e2e/results_photos.mjs).
     """
     if mode is not None:
         monkeypatch.setattr(api, "_auto_detect_mode", lambda *args: mode)
@@ -151,7 +153,8 @@ def _drive(site: str, tmp_path: Path, monkeypatch, mode: str | None,
     proc = subprocess.run(
         ["node", str(DRIVER)], input=json.dumps({"url": site, "files": files, "break": list(breaks),
                           "redeploy": {"dist": str(redeploy)} if redeploy else None,
-                          "viewer": viewer}),
+                          "viewer": viewer, "unreadable": list(unreadable),
+                          "mustNotSend": list(must_not_send)}),
         capture_output=True, text=True, timeout=180, check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -369,6 +372,69 @@ def test_a_photo_that_cannot_be_prepared_is_named_and_not_sent(site, tmp_path, m
     assert {c["shows"] for c in fresh["cards"]} == {"photo"}
     assert fresh["notice"] == "Couldn't prepare IMG_0042.HEIC for upload, so it wasn't ranked."
     assert out["restored"]["notice"] == fresh["notice"]  # still named after a restore
+
+
+def test_a_photo_that_cannot_be_prepared_shows_what_failed(site, tmp_path, monkeypatch):
+    """The Details line says which stage failed and what the browser said; none of it is sent."""
+    photos = [(NAMES[0], _jpeg(WIDTHS[0], seed=0)),
+              ("IMG_0042.HEIC", _undecodable(), "image/heic"),
+              (NAMES[2], _jpeg(WIDTHS[2], seed=2))]
+    out = _drive(site, tmp_path, monkeypatch, "burst", photos,
+                 must_not_send=("IMG_0042.HEIC", "createImageBitmap", "not a JPEG", "Decode ("))
+
+    details = out["fresh"]["noticeDetails"]
+    assert details["summary"] == "Details"
+    assert details["openAtFirst"] is False and details["opens"] is True  # collapsible
+    [photo] = details["photos"]
+    assert photo["name"] == "IMG_0042.HEIC"
+    assert photo["file"] == f"image/heic · {round(len(_undecodable()) / 1024)} KB"
+    # Chromium's own words for each decoder, then the stripper's reason.
+    assert photo["steps"][0].startswith("Decode (createImageBitmap): InvalidStateError: ")
+    assert photo["steps"][1].startswith("Decode (<img>): EncodingError: ")
+    assert photo["steps"][2] == "Strip metadata: not a JPEG: the file starts like TIFF"
+    assert len(photo["steps"]) == 3
+    assert "Android" in details["browser"]
+
+    # Nothing about it reached the server: not its name, not what failed.
+    [form] = out["rankForms"]
+    assert form["sent"] == []
+    assert set(form["fields"]) <= {"files", "profile", "capture_times", "orientations"}
+    # In memory only: a restored result still names the photo but has no details.
+    assert out["restored"]["notice"] == out["fresh"]["notice"]
+    assert out["restored"]["noticeDetails"] is None
+
+
+def test_unreadable_photos_show_each_failed_stage_on_the_message_screen(site, tmp_path, monkeypatch):
+    """
+    The owner's phone on 2026-11-28: 5 JPEGs, 4 "couldn't prepare", 1 left. Both
+    decoders AND the strip fallback failed, and the stripper cleans every real
+    phone JPEG we hold, so the bytes could not be read. Each failure now shows
+    on the screen, in the browser's words, so the cause can be read off the phone.
+    """
+    names = [f"10003304{n}.jpg" for n in range(17, 22)]
+    photos = [(name, _jpeg(320 + 16 * i, seed=i)) for i, name in enumerate(names)]
+    out = _drive(site, tmp_path, monkeypatch, "burst", photos, unreadable=tuple(names[1:]))
+
+    assert out["rankRequests"] == 0  # nothing is sent
+    fresh = out["fresh"]
+    assert fresh["message"]["body"] == (
+        f"Couldn't prepare {names[1]}, {names[2]}, {names[3]} and {names[4]} for upload, "
+        "so only 1 photo is left to rank. PhotoRank needs at least 2."
+    )
+    details = fresh["details"]
+    assert details["summary"] == "Details"
+    assert details["openAtFirst"] is False and details["opens"] is True
+    assert [p["name"] for p in details["photos"]] == names[1:]
+    unreadable = ("NotReadableError: The requested file could not be read, typically due to "
+                  "permission problems that have occurred after a reference to a file was acquired.")
+    for photo, (_, data) in zip(details["photos"], photos[1:]):
+        assert photo["file"] == f"image/jpeg · {round(len(data) / 1024)} KB"
+        assert photo["steps"] == [
+            f"Read capture time (first 128 KB): {unreadable}",
+            "Decode (createImageBitmap): InvalidStateError: The source image could not be decoded.",
+            "Decode (<img>): EncodingError: The source image cannot be decoded.",
+            f"Read the file: {unreadable}",
+        ]
 
 
 def test_too_few_photos_left_shows_a_message_and_sends_nothing(site, tmp_path, monkeypatch):

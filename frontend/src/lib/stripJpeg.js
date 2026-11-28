@@ -15,6 +15,10 @@
 //
 // Orientation lives in EXIF, so a rotated photo arrives unrotated.
 //
+// When a file can't be cleaned, stripJpeg() says why, for the on-screen
+// Details line (compress.js): "not a JPEG (starts like HEIC)", "truncated", or
+// the byte offset where the structure broke. It names no content.
+//
 // No imports, so it runs under Node (tests/test_strip_jpeg.py).
 
 const KEEP = new Set([
@@ -36,34 +40,49 @@ const ADOBE = [0x41, 0x64, 0x6f, 0x62, 0x65]; // "Adobe"
  *   not a JPEG that can be cleaned this way (not a JPEG, truncated, malformed).
  */
 export function stripJpegMetadata(bytes) {
+  return stripJpeg(bytes).bytes;
+}
+
+/**
+ * @param {Uint8Array} bytes  A whole JPEG file.
+ * @returns {{bytes: Uint8Array|null, reason: string|null}}  The cleaned image,
+ *   or null and a short reason it can't be cleaned (for the Details line).
+ */
+export function stripJpeg(bytes) {
   try {
-    return strip(bytes);
-  } catch {
-    return null;
+    const out = strip(bytes);
+    return out instanceof Uint8Array ? { bytes: out, reason: null } : { bytes: null, reason: out };
+  } catch (err) {
+    return { bytes: null, reason: `stripper failed: ${err?.message ?? err}` };
   }
 }
 
+// The cleaned bytes, or a string saying why not.
 function strip(b) {
-  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null; // SOI
+  if (b.length === 0) return "the file is empty (0 bytes)";
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return notJpeg(b); // SOI
   const parts = [b.subarray(0, 2)];
   let frame = false;
   let scan = false;
   let i = 2;
   while (i + 1 < b.length) {
-    if (b[i] !== 0xff) return null;
+    if (b[i] !== 0xff) return `no marker at byte ${i} (found 0x${hex(b[i])})`;
     const m = b[i + 1];
     if (m === 0xff) {
       i += 1; // fill byte
       continue;
     }
     if (m === EOI) {
-      if (!scan) return null;
+      if (!scan) return `end of image at byte ${i} before any image data`;
       parts.push(b.subarray(i, i + 2)); // and nothing after it
       return concat(parts);
     }
-    if (i + 4 > b.length) return null;
+    if (i + 4 > b.length) return `truncated at byte ${i}`;
     const len = (b[i + 2] << 8) | b[i + 3];
-    if (len < 2 || i + 2 + len > b.length) return null;
+    if (len < 2) return `bad segment length ${len} at byte ${i}`;
+    if (i + 2 + len > b.length) {
+      return `segment 0x${hex(m)} at byte ${i} runs past the end (file truncated?)`;
+    }
     const segment = b.subarray(i, i + 2 + len);
     i += 2 + len;
 
@@ -73,7 +92,7 @@ function strip(b) {
     } else if (m === APP14 && isAdobe(segment)) {
       parts.push(segment);
     } else if (m === SOS) {
-      if (!frame) return null;
+      if (!frame) return `image data at byte ${i - 2 - len} before any frame header`;
       scan = true;
       parts.push(segment);
       // Entropy-coded data runs to the next marker: 0xFF followed by anything
@@ -94,7 +113,28 @@ function strip(b) {
     }
     // Anything else (APPn, COM, reserved markers) is dropped.
   }
-  return null; // no EOI: truncated
+  return "no end-of-image marker (file truncated?)";
+}
+
+// Why a file that doesn't start with a JPEG marker isn't one: its format, by
+// its first bytes (a "magic number"; nothing else is read).
+function notJpeg(b) {
+  const ascii = (from, to) => String.fromCharCode(...b.subarray(from, to));
+  let kind = null;
+  if (b.length >= 12 && ascii(4, 8) === "ftyp") {
+    const brand = ascii(8, 12);
+    kind = /^(avif|avis)$/.test(brand) ? "AVIF" : `HEIC/HEIF (brand ${brand.trim()})`;
+  } else if (b[0] === 0x89 && ascii(1, 4) === "PNG") kind = "PNG";
+  else if (ascii(0, 4) === "RIFF" && b.length >= 12 && ascii(8, 12) === "WEBP") kind = "WebP";
+  else if (ascii(0, 3) === "GIF") kind = "GIF";
+  else if (ascii(0, 2) === "II" || ascii(0, 2) === "MM") kind = "TIFF";
+  if (kind) return `not a JPEG: the file starts like ${kind}`;
+  const head = [...b.subarray(0, 4)].map(hex).join(" ");
+  return `not a JPEG: no start-of-image marker (starts ${head})`;
+}
+
+function hex(n) {
+  return n.toString(16).padStart(2, "0");
 }
 
 // The standard Adobe APP14: "Adobe", version, flags0, flags1, transform.
