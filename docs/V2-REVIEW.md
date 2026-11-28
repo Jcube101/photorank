@@ -2,9 +2,15 @@
 
 **Reviewed:** `docs/V2-PLAN.md` (approved for Phase A, 2026-10-03)
 **Date:** 2026-11-17
-**Scope:** §9 async jobs API, §7 boundary detection, and over-engineering for a
+**Scope:** §A.9 async jobs API, §7 boundary detection, and over-engineering for a
 single-user tool. V2-PLAN.md itself is not edited; this file records findings
 for the owner to accept or reject.
+
+**Section numbers (2026-11-29):** V2-PLAN's Phase B rewrite moved the sections
+reviewed here as §4, §8.2–§8.3, §9, §10 and §11's Phase B and C into its
+Appendix A, numbered A plus the old number. References below are updated to
+match: §A.9.8 is the reviewed §9.8. All other section numbers are unchanged.
+How each finding is handled in Phase B: V2-PLAN §9.10.
 
 Severity:
 
@@ -16,27 +22,27 @@ Severity:
 
 The core design is sound: boundary detection between neighbours, one Gemini call
 per set, and per-group deletion are the right ideas and the right size. The
-weak spot is §9. The jobs API carries more protocol than one user needs
+weak spot is §A.9. The jobs API carries more protocol than one user needs
 (chunk indices, finalize, expected counts, job caps, two read endpoints), and
 that protocol is where most of the correctness problems live. The privacy claim
 "photos live on the Pi typically under a minute" does not hold as specified.
 
 | # | Severity | Area | Finding |
 |---|---|---|---|
-| J1 | must-fix | §9.8 | No per-group deadline: a hung Gemini call keeps photos on the Pi indefinitely |
-| J2 | must-fix | §9.2 | A 20-photo group can exceed the 10 MB chunk cap and become un-uploadable |
-| J3 | must-fix | §6.4 / §9.2–9.3 | Retry of a failed group contradicts "409 after finalize" |
-| J4 | should-fix | §9.8 | Dwell time is the whole scoring phase, not "under a minute" |
-| J5 | should-fix | §9.8 | tmpfs is swap-backed on this Pi; photos can reach the SD card |
-| J6 | should-fix | §9.8 | Startup sweep of `/tmp/photorank_*` deletes a running CLI's files; `PrivateTmp` is simpler |
-| J7 | should-fix | §9.6 | `DELETE` during scoring is undefined; ingest's second temp dir is not tracked |
-| J8 | should-fix | §9.2 | Idempotency by `chunk_index` is the wrong key and has a race |
-| J9 | should-fix | §9 | Consider a stateless per-group endpoint instead of jobs; decide after Phase A latency data |
-| J10 | consider | §9.1–9.5 | Finalize, expected counts, job cap, 503 backpressure, split poll/results are removable |
+| J1 | must-fix | §A.9.8 | No per-group deadline: a hung Gemini call keeps photos on the Pi indefinitely |
+| J2 | must-fix | §A.9.2 | A 20-photo group can exceed the 10 MB chunk cap and become un-uploadable |
+| J3 | must-fix | §6.4 / §A.9.2–9.3 | Retry of a failed group contradicts "409 after finalize" |
+| J4 | should-fix | §A.9.8 | Dwell time is the whole scoring phase, not "under a minute" |
+| J5 | should-fix | §A.9.8 | tmpfs is swap-backed on this Pi; photos can reach the SD card |
+| J6 | should-fix | §A.9.8 | Startup sweep of `/tmp/photorank_*` deletes a running CLI's files; `PrivateTmp` is simpler |
+| J7 | should-fix | §A.9.6 | `DELETE` during scoring is undefined; ingest's second temp dir is not tracked |
+| J8 | should-fix | §A.9.2 | Idempotency by `chunk_index` is the wrong key and has a race |
+| J9 | should-fix | §A.9 | Consider a stateless per-group endpoint instead of jobs; decide after Phase A latency data |
+| J10 | consider | §A.9.1–9.5 | Finalize, expected counts, job cap, 503 backpressure, split poll/results are removable |
 | G1 | must-fix (Phase A) | §5.1 / §7.4 | Ordering and `dt` are undefined or wrong when some photos lack EXIF time |
 | G2 | must-fix (Phase A) | §7.3 | Post-pass is underspecified: distance, order, and splits that create singletons |
 | G3 | should-fix | §7.3 | Rule 4 (`dh` **and** `dc`) conflicts with the Q17 definition of a set |
-| G4 | should-fix | §7.3 / §10.4 | A forced `max_size` split cannot be merged back |
+| G4 | should-fix | §7.3 / §A.10.4 | A forced `max_size` split cannot be merged back |
 | G5 | should-fix | §7.6 | Two implementations are worth keeping, but the fixture must pin thresholds and pair decisions |
 | G6 | consider | §7.2 | Hue bins are noise on low-saturation scenes (Wat Arun is largely white) |
 | G7 | consider | §7.3 | `MIN_GROUP` merge hides a possibly postable single frame |
@@ -53,7 +59,7 @@ one-photo group), and J9's input (per-group Gemini latency is recorded).
 
 ---
 
-## 1. §9 Async jobs API
+## 1. §A.9 Async jobs API
 
 ### J1 — must-fix — No per-group deadline; a stuck group keeps photos indefinitely
 
@@ -74,8 +80,8 @@ design can hold photos without bound.
 
 ### J2 — must-fix — A whole group does not always fit in one chunk
 
-**Problem.** §9.2 says a group "always fits" because it is ≤ 20 photos, but the
-chunk is also capped at 10 MB (§9.1). §2 estimates 300–500 KB per compressed
+**Problem.** §A.9.2 says a group "always fits" because it is ≤ 20 photos, but the
+chunk is also capped at 10 MB (§A.9.1). §2 estimates 300–500 KB per compressed
 photo, so a 20-photo group is 6–10 MB: at or over the cap before multipart
 overhead. Worse, §5 keeps v1's fallback of uploading the **original** file when
 decoding fails, which is about 10 MB for a single photo. Such a group gets a
@@ -88,9 +94,9 @@ decoding fails, which is about 10 MB for a single photo. Such a group gets a
 ### J3 — must-fix — Retrying a failed group contradicts the finalize rule
 
 **Problem.** §6.4: a failed group is retried by re-uploading it "as a new
-one-group chunk". §9.2: uploading to a finalized job returns 409. Failures are
+one-group chunk". §A.9.2: uploading to a finalized job returns 409. Failures are
 normally discovered after finalize, so the documented retry path is rejected by
-the documented API. §9.3 also 422s when `total_groups` disagrees with groups
+the documented API. §A.9.3 also 422s when `total_groups` disagrees with groups
 received, which a retried group must not trip.
 
 **Recommendation.** Remove finalize (see J10). The client knows the full group
@@ -100,8 +106,8 @@ the failed entry.
 
 ### J4 — should-fix — Dwell time is the scoring phase, not "under a minute"
 
-**Problem.** §9.8 claims photos live on the Pi "typically under a minute". By
-§9.9's own numbers the upload finishes in 1–2 min and Gemini takes 3–4 min at
+**Problem.** §A.9.8 claims photos live on the Pi "typically under a minute". By
+§A.9.9's own numbers the upload finishes in 1–2 min and Gemini takes 3–4 min at
 concurrency 4. Chunks return 202 as soon as files are on disk, so the queue
 fills: the last groups wait roughly 3 min, and near the end of the upload most
 of the shoot is on the Pi at once. The 503 backpressure that would bound this
@@ -131,7 +137,7 @@ also affects scoring speed.
 
 ### J6 — should-fix — The startup sweep is broader than the service's own files
 
-**Problem.** §9.8 deletes every `/tmp/photorank_*` at process start. The CLI's
+**Problem.** §A.9.8 deletes every `/tmp/photorank_*` at process start. The CLI's
 `ingest()` also creates `/tmp/photorank_*`. The unit has `Restart=always`, and
 every deploy restarts it, so a restart during a CLI or evaluation run (minutes
 long for 180 photos) deletes that run's files mid-flight.
@@ -148,7 +154,7 @@ satisfied. Add `--workers 1` explicitly so that stays true.
 ### J7 — should-fix — `DELETE` during scoring, and ingest's second copy
 
 **Problem.** `ingest()` writes a second copy of each photo into its own
-`mkdtemp` directory, outside `/tmp/photorank_job_{id}/`. §9.6 says `DELETE`
+`mkdtemp` directory, outside `/tmp/photorank_job_{id}/`. §A.9.6 says `DELETE`
 removes "tmp files (if any remain)", but the job only tracks the group
 directory. A `DELETE` while a group is in a Gemini call leaves the ingest copy
 until that call returns, and the worker then writes a result into a deleted
@@ -161,7 +167,7 @@ job. An in-flight Gemini request cannot be recalled either.
 
 ### J8 — should-fix — Idempotency keyed on `chunk_index`
 
-**Problem.** Three issues with §9.2's idempotency:
+**Problem.** Three issues with §A.9.2's idempotency:
 - `chunk_index` says nothing about content. A client bug or a resume that renumbers chunks makes the server drop real photos and answer `duplicate: true`.
 - The plan does not say when the index is recorded. If it is recorded before validation, a chunk that got a 422 is permanently "seen".
 - A timed-out request can still be writing when its retry arrives. Both write the same group directory.
@@ -179,10 +185,10 @@ requests. The unit of work is one group: at most 20 photos and one Gemini call,
 which is the same size as a v1 `/rank` request. v1 runs 20 photos end to end in
 about 59 s, inside Cloudflare's 100 s limit.
 
-**Alternative.** `POST /shoot/group`: one group in, the §9.5 group object out,
+**Alternative.** `POST /shoot/group`: one group in, the §A.9.5 group object out,
 synchronously, with the phone running four requests at a time.
 
-| | Jobs API (§9) | Per-group request |
+| | Jobs API (§A.9) | Per-group request |
 |---|---|---|
 | Server state | Jobs, groups, results, reaper, sweep | None |
 | SPECS §7.3 amendment (Q1) | Needed | Not needed; same guarantee as v1 |
@@ -193,31 +199,31 @@ synchronously, with the phone running four requests at a time.
 
 The jobs API wins on two points only: the phone can sleep once the upload is
 done, and no request depends on Gemini latency. Both are real. Whether they are
-worth the rest depends on a number the plan says is unmeasured (§9.9): the
+worth the rest depends on a number the plan says is unmeasured (§A.9.9): the
 latency of one call at 5, 10, 15, and 20 images on `gemini-3.8-flash`.
 
 **Recommendation.** Treat that measurement as a decision input for Phase B, not
 only a diagnostic. If the 95th percentile for the largest group stays under
 about 60 s (lowering `MAX_GROUP` to 12–15 is an acceptable way to get there),
-build the per-group endpoint and drop §9.1–9.6. Otherwise build the jobs API
+build the per-group endpoint and drop §A.9.1–9.6. Otherwise build the jobs API
 with the fixes above. The Phase A harness records per-group latency for this.
 
 ### J10 — consider — Protocol surface that one user does not need
 
-Each item is small; together they are most of §9's complexity.
+Each item is small; together they are most of §A.9's complexity.
 
 | Item | Why it can go | Replacement |
 |---|---|---|
 | `finalize`, `expected_groups`, `expected_photos` | The client knows its group list and can tell when it is done | Job status is derived by the client |
 | `chunk_index` and chunk packing | See J2 and J8 | One group per request |
-| 429 "too many active jobs" (cap 2) | One user. It also blocks §9.7: each merge re-score is a new job that stays active until deleted, so the third merge gets a 429 | Add a group to the existing job |
+| 429 "too many active jobs" (cap 2) | One user. It also blocks §A.9.7: each merge re-score is a new job that stays active until deleted, so the third merge gets a 429 | Add a group to the existing job |
 | 503 queue-full backpressure | Client-side pacing (J4) bounds the queue | None |
-| Separate poll (§9.4) and results (§9.5) | Total results are roughly 200 KB | One `GET /jobs/{id}?since=` returning counts and new groups |
+| Separate poll (§A.9.4) and results (§A.9.5) | Total results are roughly 200 KB | One `GET /jobs/{id}?since=` returning counts and new groups |
 | `limits` negotiation, `client_version` | Client and server ship from one repo | Constants |
 
 **Smaller notes.**
 - A Pi restart invalidates `seq`. The client must reset its `since` cursor when it creates a replacement job, and should cap automatic re-uploads (suggest two attempts) so a crash loop on the Pi doesn't re-send a shoot forever.
-- §9.9 and the "no request near 100 s" claim do not cover retries inside `_score_batch`. This only matters for the per-group design (J9).
+- §A.9.9 and the "no request near 100 s" claim do not cover retries inside `_score_batch`. This only matters for the per-group design (J9).
 
 ---
 
@@ -285,8 +291,8 @@ moving subject may have a high `dh` inside one set; that would make rule 3's
 
 **Problem.** A 30-frame set is split by `MAX_GROUP` into two groups with two
 winners, scored in separate Gemini calls. The natural correction is "merge with
-previous" (§10.4), but the merged group exceeds `GEMINI_GROUP_MAX`, so the
-re-score in §9.7 cannot run.
+previous" (§A.10.4), but the merged group exceeds `GEMINI_GROUP_MAX`, so the
+re-score in §A.9.7 cannot run.
 
 **Recommendation.** Decide before Phase C. The simplest option: a merge that
 would exceed the cap is allowed but keeps the provisional ranking, labelled as
@@ -398,10 +404,10 @@ Already covered: the jobs protocol (J9, J10) is the largest item. The rest:
 
 | Item | Severity | Recommendation |
 |---|---|---|
-| `session.edits` log (§8.2) alongside current groups | consider | Store the current grouping and overwrite it. An edit history is only useful for undo, which is not in scope. |
+| `session.edits` log (§A.8.2) alongside current groups | consider | Store the current grouping and overwrite it. An edit history is only useful for undo, which is not in scope. |
 | "At most one session" plus `session_id` keys on every record | consider | With one session, a fixed key is enough. |
 | Adaptive time term (§7.3) | consider | Already optional. Do not build it unless fixed thresholds miss the §12.2 target. |
-| Three export paths (§10.5) | consider | Copy-filenames covers the stated need (finding originals). Add share only if asked for. |
+| Three export paths (§A.10.5) | consider | Copy-filenames covers the stated need (finding originals). Add share only if asked for. |
 | `GET /session` expiry warning (Q14) | consider | Already deferred. The pre-flight `/health` check is enough. |
 | Three oracle runs for nondeterminism (§12.3) | keep | Cheap, and without it no prompt or weight change can be judged. |
 | Golden fixture, answer key, evaluation harness | keep | These are what make the thresholds and weights defensible. |

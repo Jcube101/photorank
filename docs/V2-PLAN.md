@@ -1,39 +1,47 @@
 # PhotoRank v2 — "Full shoot" Mode (Archetype 2)
 
-**Status:** Approved for Phase A, 2026-10-03.
-**Author context:** Builds on CLAUDE.md, SPECS.md, ROADMAP.md, LEARNINGS.md as of 2026-10-03.
-**Reference shoot:** Wat Arun, 180 JPGs, about 10 MB each, Sony A7 III, 85mm f/1.4, one subject.
+**Status:** Phase A done, gate passed 2026-11-26 (§11.1). Phase B specified 2026-11-29 (§9–§11); none of it is built yet.
+**Author context:** Builds on CLAUDE.md, SPECS.md, ROADMAP.md, LEARNINGS.md as of 2026-10-03. The Phase B rewrite (§9–§11) builds on them as of 2026-11-29.
+**Reference shoot:** Wat Arun, 187 JPGs, about 12 MB each, Sony A7 III, 85mm f/1.4, one subject.
+
+**Decisions, 2026-11-29** (the owner's Phase B spec, for a single user):
+- **One Phase B.** The old Phase B and C are merged and rewritten: §9 is the design, §10 the API, §11.2 the build steps (B0–B6). The old text is in Appendix A.
+- **A shortlist across the whole shoot.** A full shoot (about 20–300 photos, up to about 40 sets) becomes one ordered list. A dial cuts it at 5, 10 or 20 (default 10), and the shortlisted originals download to the phone as a zip. See §9.
+- **Two rounds.** The set round scores each set, one synchronous request per set. The final round ranks a pool of each set's top 2 (at most 60) in one Gemini call. A shoot of 40 photos or fewer skips the set round. See §9.3.
+- **The Pi keeps shrunk copies for 7 days.** 1.5 MP, no metadata, never originals. A systemd timer deletes them, or "New shoot" does at once. This changes the privacy rules; see §9.4 and §9.8.
+- **Out of scope:** HEIC, merge and split, profiles in shoot mode, and the rest of §9.11.
 
 **Decisions, 2026-11-26** (from the Phase A evaluation on Wat Arun; each is also
 marked where it applies):
 - **Q19:** the A7 III writes no `SubSecTimeOriginal`. Capture times have 1 s resolution, and ties keep filename order. See §14.
 - **Q6:** forced spread is **off** in shoot mode. See §6.2 and §14.
-- **V2-REVIEW J9:** score **one set per synchronous request**, not through the jobs API. See the note at the top of §9.
-- **Results UI:** each set shows its **top 3** for the user to choose from, not one winner. See §10.3.
-- **Phase A gate passed**, with the shoot-mode defaults set from the evaluation: `T_SOFT` 15 s, `H_LOW` 10, `C_LOW` 0.15 (`GROUPING_VERSION` 2); `SHOOT_WEIGHTS` face_sharpness 0.1, expression / subject_focus / composition 0.3 each; forced spread off. See §11.
+- **V2-REVIEW J9:** score **one set per synchronous request**, not through the jobs API. Built into §10; the jobs API is in Appendix A.9.
+- **Results UI:** each set shows its **top 3** for the user to choose from, not one winner. See §9.6.
+- **Phase A gate passed**, with the shoot-mode defaults set from the evaluation: `T_SOFT` 15 s, `H_LOW` 10, `C_LOW` 0.15 (`GROUPING_VERSION` 2); `SHOOT_WEIGHTS` face_sharpness 0.1, expression / subject_focus / composition 0.3 each; forced spread off. See §11.1.
 
 ---
 
 ## 1. Summary
 
-Full shoot mode turns one long, ordered shoot (100–300 photos) into a list of
-**sets**. Each set gets one **winner**, and the user sees why it won. The user
-can fix wrong set boundaries, override a pick, and star winners to build a
-shortlist.
+Full shoot mode turns one long, ordered shoot (about 20–300 photos) into a
+post-ready **shortlist**: about 10 photos, ranked across the whole shoot, each
+with the reason it ranked where it did. The originals download to the phone as
+a zip, in minutes.
 
-The core idea in one paragraph: the phone reads each photo's capture time
-**before** compressing it. During compression it also computes two small
-visual fingerprints (a 64-bit difference hash and a colour histogram). Using
-those, it finds **set boundaries between adjacent frames**. This is a linear
-pass, not clustering. The phone then uploads compressed photos in chunks that
-hold **whole sets only** to a new async job API on the Pi. The Pi scores each set
-as soon as it arrives, using **both** face-region sharpness and Gemini (one
-Gemini call per set, so Gemini's relative judgement stays inside one moment).
-It deletes each set's photos as soon as that set is scored. The phone polls
-for progress and fetches results as sets finish. Compressed copies stay in
-IndexedDB on the phone so a killed tab can resume.
+The core idea in one paragraph: the phone reads each photo's capture time from
+the original, shrinks it to a fixed 1.5 MP, and computes two small visual
+fingerprints (a 64-bit difference hash and a colour histogram). From those it
+finds **set boundaries between adjacent frames**. This is a linear pass, not
+clustering. It then uploads **one set per request**, three at a time. The Pi
+scores each set with **both** face-region sharpness and one Gemini call (the
+**set round**, as in Phase A), and keeps the shrunk copies for up to 7 days.
+The phone then sends a pool of each set's top 2 photos, by ID only, for one
+more Gemini call that orders them by how worth posting each one is (the
+**final round**). The user cuts the list with a dial, adjusts it with stars,
+and downloads the originals, which never leave the phone. A shoot of 40 photos
+or fewer skips the set round.
 
-The v1 burst/set flow (`POST /rank`, 2–20 photos) is **not changed** in any
+The v1 flow (Quick pick: `POST /rank`, 2–20 photos) is **not changed** in any
 way.
 
 ---
@@ -43,67 +51,67 @@ way.
 | Observation | Design consequence |
 |---|---|
 | Files are already in shooting order (DSC numbers). Sets are contiguous and never revisited. | Grouping is **boundary detection between neighbours** (N−1 decisions), not clustering. O(N), explainable, and every mistake is a single merge or split. |
-| About 15–25 sets of 5–15 photos. | One Gemini call per set fits easily. About 20 calls per shoot. Chunks can be packed from whole sets. |
+| About 15–25 sets of 5–15 photos. *Labelled: 36 sets of 2–13 (median 5); the engine finds 35.* | One Gemini call per set fits easily: about 35 calls per shoot. Each set's top 2 make a 70-photo pool, which the final round's cap cuts to 60 (§9.3). |
 | 85mm f/1.4, shallow depth of field. | (a) **Face-region sharpness** is a real differentiator (a missed-focus eye). (b) **Full-image sharpness is misleading**: most of each frame is intentionally out of focus, so full-image Laplacian is low on perfectly good frames. The v1 blur gate (full-image `blur_raw < 100`) would wrongly drop sharp portraits. See §6.3. |
-| About 10 MB per file, 180 files. | Raw is about 1.8 GB, which can't be uploaded or held in memory. After compressing to about 1.5 MP and JPEG q0.85, each file is roughly 300–500 KB, about 70 MB in total. Compression must be sequential and release memory each time. |
+| About 12 MB per file, 187 files. | Raw is about 2.2 GB, which can't be uploaded or held in memory. At 1.5 MP and JPEG quality 85, a file is about 230 KB (largest 570 KB; measured with OpenCV on every fifth photo, 2026-11-29), about 45 MB for the shoot; the earlier estimate was 300–500 KB, about 70 MB. Compression must be sequential and release memory each time. |
 | One subject. | `subject_2_expression` will be `null`. `expression = subject_1_expression`. The two-subject logic stays in place but goes unused. |
 
 ---
 
 ## 3. Goals and non-goals
 
-**Goals**
-1. A separate "Full shoot" mode on the upload screen. The v1 flow stays as it is.
+**Goals** (rewritten for Phase B, 2026-11-29)
+1. A separate "Full shoot" mode on the upload screen. Quick pick (v1) stays as it is.
 2. Capture time read on the phone from the original file, before compression.
-3. Boundary detection from time gap plus cheap visual similarity. No embeddings, no CLIP.
-4. Every set scored with **both** face-region sharpness and Gemini, at any set size.
-5. Async job model (create, upload chunks, poll, fetch), with no request near the 100s Cloudflare limit.
-6. Privacy rules unchanged in spirit. Photos are deleted on the Pi after scoring and never cached by the service worker. Compressed copies live in IndexedDB on the phone only.
-7. A results UI with sets, winners, reasoning, override, stars, shortlist, merge, and split.
-8. A clear "sign in again" path when the Cloudflare Access session expires.
+3. Boundary detection on the phone, from time gap plus cheap visual similarity. No embeddings, no CLIP.
+4. Every set scored with **both** face-region sharpness and Gemini, at any set size (the set round).
+5. One ordered shortlist across the shoot (the final round), cut by a dial, with a reason shown for every photo.
+6. One set per synchronous request. No request near Cloudflare's 100 s limit.
+7. The shortlisted originals downloaded to the phone as a zip, in rank order. Originals never leave the phone.
+8. A run survives Android killing the app, an expired Cloudflare Access session, and a deploy.
 
 **Non-goals (v2)**
 - Clustering of out-of-order or multi-day libraries. Sets are assumed contiguous.
 - Embeddings, CLIP, or any server-side similarity model.
-- Accounts, server-side history, or cross-device sync.
+- Accounts, server-side history, cross-device sync, or other users.
 - Uploading original-resolution files.
 - Changing v1 profiles, `POST /rank`, or the v1 results screen.
+- Everything listed in §9.11.
 
 ---
 
 ## 4. End-to-end flow
 
+Phase B's flow. Each step's contract is in §9.2; the old jobs-API flow is in
+Appendix A.4.
+
 ```
 PHONE                                                     PI (FastAPI :8007)
 ─────                                                     ──────────────────
-1. User picks "Full shoot", selects 180 files
-2. For each file, SEQUENTIALLY:
-     a. read EXIF (DateTimeOriginal + SubSec) from first 128 KB
-     b. decode → canvas ~1.5 MP → JPEG blob (EXIF gone)
-     c. from the same canvas: dHash64 + HSV histogram
-     d. write {blob, time, hash, hist} to IndexedDB, free memory
-3. Sort by capture time (filename tiebreak)
-4. Boundary detection → groups (instant, on-device)
-5. POST /jobs  ───────────────────────────────────────────►  create job, return job_id
-6. Pack whole groups into chunks (≤20 photos / ≤10 MB)
-   POST /jobs/{id}/chunks  (repeat) ─────────────────────►  save chunk to tmp dir, 202
-                                                            enqueue each group:
-                                                              ingest → face scores →
-                                                              Gemini (1 call/group) →
-                                                              merge → rank →
-                                                              DELETE group's files
-7. POST /jobs/{id}/finalize ─────────────────────────────►  no more chunks expected
-8. GET /jobs/{id} every 3s  ◄────────────────────────────  {groups_scored: 7/19, …}
-9. GET /jobs/{id}/results?since=… ◄───────────────────────  newly scored groups
-10. Results screen fills in group by group
-11. DELETE /jobs/{id} on "New shoot" (else TTL reaper)
+1. "Full shoot": pick photos (a second pick adds more)
+2. For each photo, ONE AT A TIME:
+     a. read capture time + frame size from the first 128 KB
+     b. decode → canvas at a fixed 1.5 MP → JPEG (no metadata)
+     c. from the same canvas: dHash64 + HSV histogram + thumbnail
+     d. store it all on the phone (IndexedDB), free memory
+3. Boundary detection → sets (instant, on the phone)
+4. Set round (more than 40 photos), 3 requests at a time:
+   POST /shoot/{s}/sets/{set}  one set's JPEGs ─────────►  validate → store (/var/lib/photorank)
+                                                            face scores + 1 Gemini call
+                               ◄─────────────────────────  every photo's scores, top 3
+   (40 or fewer: POST /shoot/{s}/photos, store only)
+5. Pool: each set's top 2, at most 60
+   POST /shoot/{s}/final  photo IDs only ───────────────►  1 Gemini call over the stored copies
+                               ◄─────────────────────────  ordered list + a reason each
+6. Review: dial 5 / 10 / 20, stars, each set's top 3
+7. Zip of the shortlisted originals, built on the phone
+8. "New shoot": DELETE /shoot/{s} ──────────────────────►  delete the copies (else the timer, 7 days)
 ```
 
 Boundary detection runs on the phone, not the Pi. Reasons:
 - The phone already has everything it needs: the original EXIF (which the Pi never sees, because canvas compression strips it) and the decoded bitmap (so the fingerprints cost almost nothing).
-- Groups exist **before** upload, so each chunk can hold whole groups. The Pi can then score and delete each group right away, without holding a 180-photo shoot on disk while it waits for the last chunk. This keeps on-Pi dwell time close to v1.
-- Merge and split are local edits on data the phone already holds.
-- The Pi only needs filenames and group membership. Capture times and fingerprints never leave the phone.
+- Sets exist **before** upload, so each request carries exactly one whole set and is scored at once.
+- The Pi only needs photo IDs and set membership. Capture times and fingerprints never leave the phone.
 
 A Python reference version of the same algorithm (`core/group.py`) exists for
 the CLI and the evaluation harness (§12). The two implementations are kept in
@@ -124,7 +132,7 @@ Canvas re-encoding strips EXIF, so time has to be read from the original
   - `DateTimeOriginal` (0x9003): 1-second resolution.
   - `SubSecTimeOriginal` (0x9291): sub-second part, if present. Needed to order frames shot in continuous drive.
   - `OffsetTimeOriginal` (0x9011): read but not needed. Only deltas between frames matter.
-- Parser: a small hand-written APP1/TIFF IFD reader (about 100 lines), or `exifr`'s lite build with `pick` limited to these tags. **Recommendation:** use `exifr` lite. It also handles HEIC for phone-camera users. Decide during build (Open question Q9).
+- Parser: a small hand-written APP1/TIFF IFD reader (about 100 lines), or `exifr`'s lite build with `pick` limited to these tags. **Recommendation:** use `exifr` lite. It also handles HEIC for phone-camera users. Decide during build (Open question Q9). **Decided (v1, 2026-11-27):** the hand-written reader, `src/lib/captureTime.js`, JPEG only. Phase B adds `SubSecTimeOriginal` and the frame size to it (§9.2). HEIC is out of scope (§9.11).
 - **GPS and every other tag are never read or stored.**
 - Fallback chain, recorded per photo as `time_source`:
   1. `exif_subsec`: DateTimeOriginal plus SubSec
@@ -136,13 +144,14 @@ Canvas re-encoding strips EXIF, so time has to be read from the original
 ### 5.2 Sequential compression
 
 The existing `compressAll()` is already sequential. Full shoot mode reuses
-`compressImage()` with these additions:
+`compressImage()` with these additions (§9.2 step 2 is the Phase B contract):
 
+- **A fixed 1.5 MP**, scaled up or down, so every photo in a shoot is scored at one resolution. Quick pick only scales down. No stripped-original fallback (§9.2).
 - Strictly one file in flight. `await` each one, call `bitmap.close()`, and set `canvas.width = canvas.height = 0` after `toBlob` so the GPU backing store is released.
 - Where supported, use `createImageBitmap(file, { resizeWidth, resizeHeight, resizeQuality: "high" })` to decode straight to target size. This avoids a 24 MP (about 96 MB RGBA) intermediate. Feature-detect it and fall back to the current path.
 - Compute fingerprints (§7.2) from the **same** canvas before releasing it, using a 64×64 downscale. This adds no extra decode.
-- Write each result to IndexedDB immediately (§8.2), so progress survives a kill partway through.
-- Show progress as "Preparing 37 / 180". Keep the screen on with the Screen Wake Lock API where available.
+- Write each result to IndexedDB immediately (§9.5), so progress survives a kill partway through.
+- Show progress as "Preparing 37 / 187". Keep the screen on with the Screen Wake Lock API where available.
 - **Resume after a kill partway through compression:** original `File` handles do not survive a process kill. On resume, the app shows "Re-select your photos to continue". It dedupes by `(name, size, lastModified)` and only compresses the missing ones.
 
 ### 5.3 Selection limits
@@ -164,10 +173,15 @@ group files (tmp dir) → ingest() (cv2 re-encode, strips anything left)
   → store result in memory, DELETE group's files (try/finally)
 ```
 
+This is the CLI's pipeline (`core/shoot.py`). In Phase B's set endpoint
+(§10.2) the phone's upload is validated and stored, then scored in place:
+there is no `ingest()` copy, and the stored copy is kept (§9.4) instead of
+deleted.
+
 - **Both** signal families run on every group of every size. There is no burst/set split inside full shoot mode.
 - `compute_burst_scores()` already returns the full-image and face-region axes. Nothing new is needed here for Phase A.
 - **Gemini batch = group.** `score_vision.BATCH_SIZE` (8) becomes a parameter. A group of up to `GEMINI_GROUP_MAX` (proposed 20) photos goes in one call, so `relative_rank` and the relative-scoring instruction compare frames **within one moment**. This is what Gemini is reliably good at, and it avoids comparing scores across batches. Groups larger than `MAX_GROUP` are split before upload (§7.3), so this cap is never exceeded.
-- Groups are scored concurrently across the job, capped by the existing `MAX_CONCURRENCY` (default 4). CPU face scoring runs in its own small thread pool so it overlaps with network-bound Gemini calls.
+- The CLI scores groups concurrently, capped by the existing `MAX_CONCURRENCY` (default 4). In Phase B each set is its own request, and the phone sends three at a time (§9.2).
 
 ### 6.2 Shoot-mode Gemini prompt
 
@@ -207,7 +221,7 @@ The initial column held **starting values** to be tuned against the answer key
 sensible round weight set scored within Gemini's run-to-run range of the others.
 This one is simple (four axes), keeps a small face-sharpness guard for shoots
 where focus does miss, and scored within a point of the initial weights (top-1 44%
-for both, top-3 79% against 80%; §11 Phase A).
+for both, top-3 79% against 80%; §11.1).
 Zero-weight axes are still scored and returned; the UI hides them.
 They live in `core/profiles.py:SHOOT_WEIGHTS`, validated to sum to 1.0, and are
 mirrored in `frontend/src/config.js` for on-device re-ranking (the same pattern
@@ -225,12 +239,12 @@ evaluation.
 three-quarter faces. In that case `face_detected: false` and the face axes fall
 back to full-image values (existing behaviour), which are biased low at f/1.4.
 The evaluation measures how often this happens on Wat Arun (§12.4). Eye-region
-sharpness (Haar eye cascade inside the face crop) is a Phase C candidate.
+sharpness (Haar eye cascade inside the face crop) is a candidate for after Phase B (§11.3).
 
 ### 6.4 Failure semantics
 
 - A group is **atomic**: it is either fully scored or `failed`. Default scores are never assigned (Development Rule 3).
-- One failed group does **not** fail the job. Other groups proceed. The failed group shows "Couldn't score this set. Retry". Retry re-uploads that group from IndexedDB as a new one-group chunk.
+- One failed group does **not** fail the shoot. Other groups proceed. The failed group shows "Couldn't score this set. Retry". Retry sends that set again from phone storage (§10.2). The final round waits for it, or for the user to leave it out (§9.3).
 - This is a deliberate reading of SPECS §4.5 ("partial results are not acceptable"). The rule applies **per Gemini batch**, which is now per group. A failed group is never hidden or given filler scores (Q12).
 
 ---
@@ -401,311 +415,544 @@ existing `buildBreakdown()` renders it unchanged:
 }
 ```
 
-### 8.2 Phone-side session (IndexedDB, database `photorank`, version 1)
+### 8.2 Phone-side session: moved
 
-Store `sessions` (key `session_id`). At most **one** session is kept:
+Superseded by Phase B's phone storage (§9.5). The old IndexedDB shape is in
+Appendix A.8.2.
 
-```json
-{
-  "session_id": "s_6f1c…",
-  "created_at": 1759480000000,
-  "status": "preparing | uploading | scoring | done | failed",
-  "job_id": "j_9b2e…",
-  "photo_count": 180,
-  "grouping": { "...": "§7.5 shape" },
-  "upload": { "chunks_sent": [0, 1, 2], "groups_uploaded": ["g01", "g02"] },
-  "results": { "g01": { "...": "server group result, §9.5" } },
-  "overrides": { "g04": "DSC01061.JPG" },
-  "stars": ["g01", "g04", "g09"],
-  "edits": [ { "op": "split", "group_id": "g07", "before_photo_id": "DSC01110.JPG", "at": 1759480123000 } ]
-}
-```
+### 8.3 Pi-side job state: removed
 
-Store `photos` (key `[session_id, photo_id]`):
-
-```json
-{
-  "session_id": "s_6f1c…",
-  "photo_id": "DSC01007.JPG",
-  "seq": 6,
-  "captured_at_ms": 1759479731340,
-  "time_source": "exif_subsec",
-  "dhash": "c3e1f0f8783c1e0f",
-  "hist": "<Uint8Array(128)>",
-  "orig": { "size": 10485123, "lastModified": 1759479900000 },
-  "blob": "<Blob image/jpeg ~400 KB, EXIF-free>",
-  "compressed": true
-}
-```
-
-**Privacy bounds for IndexedDB (relaxing the v1 "no durable persistence" client rule, as the requirements allow):**
-- Only **compressed, EXIF-free** blobs plus the minimal metadata above. No GPS, no other EXIF.
-- One session at a time. Starting a new shoot deletes the old one first.
-- Cleared on "New shoot" and on successful "Done" (Q7).
-- **Auto-purge on app load** if `created_at` is older than `SESSION_TTL` (proposed 24h, matching the Access session). Q7.
-- Never sent anywhere except the job upload. Never read by the service worker.
-- SPECS §9.7 and CLAUDE.md "Privacy on the client" get updated to describe this exception when Phase B ships.
-
-v1's `sessionStorage` result persistence is unchanged.
-
-### 8.3 Pi-side job state (in memory only)
-
-```python
-Job:
-  job_id: str            # uuid4 hex, unguessable
-  created_at, last_activity: float
-  status: "receiving" | "scoring" | "done" | "failed" | "expired"
-  expected_groups: int | None    # from create, confirmed at finalize
-  finalized: bool
-  chunks_seen: set[int]          # idempotency
-  groups: dict[group_id, GroupState]
-
-GroupState:
-  status: "queued" | "scoring" | "scored" | "failed"
-  photo_count: int
-  tmp_dir: Path | None           # None once deleted
-  result: dict | None            # §9.5 group object (scores only, no pixels)
-  error: {code, message} | None
-  scored_seq: int                # monotonically increasing; drives ?since=
-```
+There is no job system (J9), so there is no job state. The Pi keeps only the
+shrunk copies (§9.4). The old shape is in Appendix A.8.3.
 
 ---
 
-## 9. API changes
+## 9. Phase B: Full shoot
 
-> **DECIDED (2026-11-26), V2-REVIEW J9: one set per synchronous request.**
-> Phase B builds a stateless endpoint (one set in, the §9.5 group object out)
-> instead of the jobs API described below. One Gemini call per set took
-> **13.3 s for 13 photos**, the largest Wat Arun set, on `gemini-3.8-flash`
-> (thinking `low`). Across all 199 calls in the evaluation the slowest was 16 s
-> and the 95th percentile 12 s, far inside Cloudflare's 100 s limit. This
-> section stays as written until Phase B rewrites it.
->
-> This removes:
-> - §9.1 create, §9.2 chunks (packing, `chunk_index`, 413 and 503), §9.3 finalize, §9.4 polling, §9.5 incremental results (`seq` / `since`) and §9.6 `DELETE`.
-> - §9.7's one-group re-score job. A merged set is simply sent again.
-> - §9.8's per-job state, TTL reaper and job-directory startup sweep, and the Pi-side job state in §8.3. Photos are on the Pi only for the length of one request, as in v1.
-> - §9.9's job timing. Re-estimate it as prepare + upload + about (sets ÷ 4) × 10 s.
-> - Open questions **Q1** (the SPECS §7.3 amendment for per-job state is no longer needed; v1's guarantee holds) and **Q10** (no in-memory job state, so nothing requires a single uvicorn worker).
-> - Review findings J2, J3, J4, J6, J8 and J10, and the `DELETE` half of J7.
->
-> Still needed: a timeout on each Gemini call (J1, now per request), J5's swap
-> exposure (now the same as v1's), and J7's "score the phone's upload in place,
-> without a second ingest copy". The phone runs up to four set requests at a
-> time and must stay in the foreground while sets are scoring; a request in
-> flight when the tab is backgrounded fails and is sent again. IndexedDB resume
-> (§8.2) and Access-expiry detection (§10.6) are unchanged.
+The owner's spec of 2026-11-29, written up as a design. Single user (the
+owner): one Android phone running the installed PWA in Chrome, and the Pi.
+This section is the design, §10 is the API contract, and §11.2 lists the
+build steps with their gates. Where §5–§8 and this section differ, this
+section wins.
 
-v1 endpoints (`POST /rank`, `GET /health`) are **unchanged**. New endpoints
-live under `/jobs`. They are all on `photorank.job-joseph.com`, so Cloudflare
-Access covers them with no code, and the existing service worker already
-bypasses this host and all non-GET requests.
+### 9.1 Goal
 
-### 9.1 `POST /jobs`: create
+A full shoot of about 20–300 photos (up to about 40 sets) becomes a
+post-ready shortlist of about 10, ranked across the whole shoot, with the
+originals downloaded to the phone in minutes.
 
-```json
-// request (application/json)
-{ "mode": "shoot", "expected_photos": 180, "expected_groups": 19, "client_version": "2.0.0" }
+| | Wat Arun (reference) | Small reference shoot (to come, §9.9) |
+|---|---|---|
+| Photos | 187 | about 20, all unique |
+| Sets | 35 found by the engine (36 labelled) | about 20 sets of one photo |
+| Path | set round, then final round | final round only (≤ 40 photos) |
+| Final pool | 70 top-2 photos, cut to 60 | every photo |
 
-// 201
-{
-  "job_id": "j_9b2e…",
-  "limits": { "max_photos_per_chunk": 20, "max_chunk_bytes": 10485760, "max_group_photos": 20 },
-  "poll_interval_s": 3,
-  "expires_after_idle_s": 1800
-}
-```
+### 9.2 Flow
 
-Errors: 422 (bad mode/counts), 429 (too many active jobs, proposed cap 2,
-with `Retry-After`).
+The phone implements these steps. Numbers match §4.
 
-### 9.2 `POST /jobs/{job_id}/chunks`: upload whole groups
+**1. Pick.** The upload screen gets a segmented control: **Quick pick** (v1,
+the default, unchanged) | **Full shoot**. Full shoot takes 2–300 JPEGs (HEIC
+is out of scope, §9.11). **Add more photos** opens the picker again and
+appends, deduped by `(name, size, lastModified)`, because one pick may be
+capped. Whether Android's picker takes all 187 at once is untested (Q4).
 
-`multipart/form-data`:
+**2. Prepare, one photo at a time.** This extends `src/compress.js` and
+`src/lib/captureTime.js` (§5):
+- Read the first 128 KB once: `DateTimeOriginal` and `SubSecTimeOriginal`, `Orientation`, and the frame size from the JPEG's SOF header. No other tag, and never the GPS pointer.
+- **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Above 50 MP, or when the frame size can't be read, it is decoded with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`, so the browser can decode straight to the target size where it supports that.
+- **Shrink to a fixed 1.5 MP**, up or down: scale = √(1,500,000 ÷ (w × h)), JPEG quality 0.85, about 230 KB (§2). Every photo in a shoot is then scored at the same resolution. That matters because sharpness depends on it: one photo measures 2084 at 0.75 MP and 736 at 6 MP (LEARNINGS 2026-11-27). Quick pick keeps "at most 1.5 MP".
+- **No stripped-original fallback.** If the photo can't be re-encoded, it is left out and named, with each failed stage in Details (§9.8). Quick pick's fallback uploads the original JPEG with its metadata cut out. Here that would put a full-resolution copy on the Pi for 7 days, scored at another resolution (V2-REVIEW J2). So shoot mode never needs the `orientations` field, and never sends it.
+- From the same canvas: the 64 × 64 downscale for the dHash and HSV histogram (§7.2), and a 320 px thumbnail for the review screen.
+- Store the shrunk JPEG, thumbnail, capture time and its source, and fingerprints on the phone (§9.5) before starting the next photo. Then release the bitmap and the canvas.
+- **Screen wake lock** (`navigator.wakeLock`) from here until the final round returns, taken again whenever the page comes back to the front. If it is refused, the run continues and Details says so.
+- **Originals stay on the phone.** Their `File` handles stay in memory, for the shortlist copies (§9.5).
 
-| Field | Notes |
+**3. Group** on the phone with `src/lib/group.js`, a port of `core/group.py`
+with the fixed rule tuned in Phase A (`GROUPING_VERSION` 2, §7.3). It must
+reproduce `tests/fixtures/grouping_golden.json` exactly (§7.6), and find the
+same 35 sets on Wat Arun as the CLI (§12.5). Set IDs are `s01`, `s02`, … in
+shooting order. Every shoot is grouped, small ones too: the review screen's
+sets view and the final round's same-set hint use it.
+
+**4. Upload and the set round** (shoots of more than 40 photos, §9.3):
+- **One set per request:** `POST /shoot/{shoot_id}/sets/{set_id}` with the set's shrunk JPEGs (§10.2). Synchronous, no job system (J9). About 45 MB for Wat Arun in all.
+- **Three requests in flight** (`SHOOT_PARALLEL` = 3). Gemini is the bottleneck, not the upload. On Wat Arun's numbers (35 sets at about 7 s of Gemini each) three at a time takes about 80 s and four about 60 s, while the 45 MB upload overlaps it (about 40 s at 10 Mbit/s). Three costs about 20 s over four and buys:
+  - every request stays far under 100 s on a slow uplink, since each shares it with only two others;
+  - the Pi holds at most three sets of decoded photos in memory;
+  - Gemini gets at most three calls at once, fewer than the four the evaluation ran without trouble (`MAX_CONCURRENCY`);
+  - a backgrounded app has at most three sets to send again.
+
+  B2 can try 4 if the run is slow.
+- **Results fill in as sets return:** "Scored 12 of 35 sets", with each scored set's top 3 visible.
+- A set that still fails after retries (§10.7) is shown with **Retry**. The final round waits for it (§9.3).
+
+A shoot of 40 photos or fewer uploads with `POST /shoot/{shoot_id}/photos`
+(store only, up to 20 files a request, three at a time, §10.3) instead.
+
+**5. Final round** (§9.3, §10.4). One request with the pool's photo IDs.
+Nothing is uploaded again: the photos are on the Pi already.
+
+**6. Review** (§9.6). **7. Output** (§9.7). **8. Resume** (§9.5): reopening
+mid-run continues where it stopped, and a scored set is never sent again.
+
+**Expected time for Wat Arun** (187 photos, 35 sets):
+
+| Step | Estimate | Basis |
+|---|---|---|
+| Prepare | 1.5–3 min | Unmeasured on the phone. Decoding a 24 MP JPEG dominates. B2 measures it. |
+| Group | under 1 s | 186 pair decisions |
+| Upload and set round | about 1.5 min | Gemini takes about 3 s + 0.8 s per photo (§11.1); 35 sets, three at a time; the upload overlaps |
+| Final round | about 50–60 s | 60 photos, extrapolated from sets of up to 13 (§9.3) |
+| Zip of 10 originals | seconds | about 120 MB of Sony originals, stored uncompressed (§9.7) |
+| **Total** | **about 4–6 min** | Q3's budget was 8 min |
+
+A 20-photo small shoot: about 15 s to prepare, 5 MB to upload and a final
+round of about 20 s, so under a minute.
+
+The app must stay in the foreground until the final round returns, and the
+progress screen says so. A request lost because the app went to the
+background is sent again (§10.7).
+
+### 9.3 Ranking model
+
+**Small shoot (40 photos or fewer):** no set round. Every photo goes to the
+final round. The whole shoot fits in one final call, so a set round would add
+time without making the pool smaller by much.
+
+**Larger shoot:**
+1. **Set round.** Each set is scored exactly as Phase A scores it (§6: face signals and one Gemini call, `SHOOT_WEIGHTS`, forced spread off). The review screen shows each set's top 3.
+2. **Pool.** Each set gives its top 2; a one-photo set gives 1. If that comes to more than 60, the pool keeps 60 in this order: first every set's №1, by set score, then every set's №2, by set score. A set's **set score** is its №1's `final_score`. This way no set loses its winner to another set's runner-up. On Wat Arun the pool is all 35 №1s plus the №2s of the 25 highest-scoring sets. Set scores come from separate Gemini calls, so they compare only roughly across sets (scores are relative within a batch: LEARNINGS 2026-05-14). They only decide which №2s are cut, and only when the pool would pass 60.
+3. **Final round.** One Gemini call orders the whole pool by how worth posting each photo is. The pool is sent in shooting order, not score order, so set scores can't anchor Gemini.
+
+**Final-round prompt** (a new `prompt_mode="final"` in `core/score_vision.py`;
+the set-mode prompt, pinned by its hash test, and the shoot prompt stay as they
+are):
+
+> These photos are the strongest frames from one shoot, at most two from each
+> moment. Order all of them by how worth posting each one is, best first.
+> Judge each as a post on its own: the moment, expression, pose, composition,
+> light and setting. Photos listed as the same set are near-duplicates of each
+> other: rank both high only if each is genuinely strong on its own. Do not
+> judge technical sharpness or exposure. For each photo give one short reason,
+> at most 15 words, that says why it is or isn't worth posting.
+
+- Gemini sees the photos as `photo_1` … `photo_N`, their positions, never filenames (LEARNINGS 2026-11-26). The prompt adds one line per set that has two photos in the pool, such as "Same set: photo_3, photo_4", built from the request's `set_id`s.
+- The reply is `{"order": [{"photo": "photo_7", "reason": "…"}, …]}` and must name every photo exactly once. Any other reply is retried like a parse failure, within the time budget (§10.4), and then fails. There is never a partial order.
+- No deterministic signal is mixed in. The set round already used them, and the final round is Gemini's holistic order across moments. Each photo's transparency is its reason, plus its set-round breakdown in a larger shoot.
+
+**Timing.** Phase A measured about 3 s + 0.8 s per photo for sets of 2–13
+(§11.1). For 60 photos that extrapolates to about 50 s, plus the time to
+write 60 reasons: about 50–60 s. No call with more than 13 images has been
+measured. **Don't split by default.** One call keeps one comparison across the
+whole shoot, and 60 s fits under the 100 s limit once. So the final request
+makes one 80 s attempt and does not retry inside the request, because a second
+attempt could cross 100 s; the phone retries the request once instead (§10.7).
+B3 measures it on Wat Arun's pool over 3 runs. If the slowest call takes more
+than 70 s, first lower the image resolution sent for this call (Gemini's
+`media_resolution`). Only if that is not enough, split it: two parallel calls
+of up to 30 photos each (a set's two photos stay together), then one call to
+order the top 12 of each.
+
+**Changing a set's pick on review re-runs nothing.** The new pick takes the
+place, in the final list, of that set's highest-ranked photo, and is marked
+**Your pick**. Its reason is its set-round note. **A "Re-rank" button: later,
+as you lean.** One swapped photo leaves the rest of Gemini's order valid. A
+re-run costs about a minute, and because Gemini isn't deterministic it would
+also reshuffle photos the user didn't touch. Add it if changing picks turns out
+to be common; B4's gate shows how often it happens.
+
+**Failed sets.** A set that still fails after retries has no top 2. The final
+round doesn't start until the set is retried successfully, or until the user
+taps **Rank without set 12**. The review screen then names that set as left
+out. A failed set is never given default scores (Development Rule 3).
+
+### 9.4 Pi storage
+
+The Pi keeps the shrunk copies, and nothing else, so that the final round can
+refer to photos by ID. This replaces "nothing is persisted" for Full shoot
+only. Quick pick (`POST /rank`) still deletes every photo before it responds.
+
+| | |
 |---|---|
-| `files` | Compressed JPEGs. Filename = `photo_id`. |
-| `manifest` | JSON string: `{"chunk_index": 3, "groups": [{"group_id": "g07", "photo_ids": ["DSC01101.JPG", "…"]}]}` |
+| **What** | The phone's 1.5 MP JPEGs, byte for byte, once they pass validation (§10.1): no EXIF, XMP, ICC, IPTC or comment segment, and nothing after the image. Never originals. No scores, notes, filenames or other metadata are stored with them. |
+| **Where** | `/var/lib/photorank/shoots/<shoot_id>/<key>.jpg`, where `key` is the first 32 hex characters of SHA-256 of `shoot_id + "/" + photo_id`. Naming files by this hash means no filename is ever written to disk; the server recomputes it from the IDs in each request. Each shoot directory also holds `.created`, written at its first upload, whose mtime is the shoot's age. |
+| **Permissions** | systemd `StateDirectory=photorank` with `StateDirectoryMode=0700` creates the directory, owned by the service user. `UMask=0077` makes every file 0600. Only the service user and root can read them. Several other services on this Pi run as the same user (checked 2026-11-29), so this does not isolate the copies from them. |
+| **Disk** | About 230 KB a photo (§2; the largest seen is 570 KB). Wat Arun is about 45 MB; 300 photos, 70–170 MB. Normally one shoot at a time, because "New shoot" deletes the last one. A hard cap, `SHOOT_STORE_MAX_BYTES` = 2 GB, makes uploads fail closed with 507 beyond it. The SD card has 21 GB free (checked 2026-11-29). |
+| **Lifetime** | At most 7 days after `.created`; nothing extends it. Deleted earlier by `DELETE /shoot/{id}`, which the phone sends on "New shoot" and when it clears the shoot after 24 h (§9.5). |
+| **Sweep** | `photorank-sweep.timer` runs hourly with `Persistent=true`, so a run missed while the Pi was off happens at boot. It starts `photorank-sweep.service`, a oneshot running as the service user, which deletes every shoot whose `.created` is older than 7 days and then writes `.last_sweep`. The API runs the same function at startup. The unit files are committed under `deploy/` in B1. |
+| **PrivateTmp** | The store is deliberately **not** in `/tmp`. With `PrivateTmp=true` (V2-REVIEW J6, parked in §9.12), the service gets its own `/tmp`, which systemd wipes on every restart and therefore on every deploy. Every shoot would be lost mid-run, and the separate sweep service couldn't even see it. A `/var/lib` store is unaffected by the setting. Uploads still pass through `/tmp` while one request is parsed, as in v1, and are deleted in its `finally`. |
+| **If the timer fails** | (1) Startup still sweeps. (2) Every upload request sweeps first when `.last_sweep` is more than an hour old: one directory listing. (3) If a sweep itself fails, uploads fail closed (503 `sweep_failed`), and `GET /shoot/limits` reports `"sweep_ok": false`, which the app shows as "Pi cleanup is failing". A broken timer therefore never keeps photos quietly. To check: `systemctl list-timers photorank-sweep.timer` and `journalctl -u photorank-sweep`. |
+| **What "deleted" means** | An unlink on the SD card. The blocks can stay readable until they are reused; the weekly `fstrim.timer` already on this Pi discards freed blocks where the card supports it. Disk encryption is out of scope. |
+| **Never served back** | No endpoint returns a stored image. |
 
-Rules:
-- Every file must be listed in exactly one group in the manifest, and the reverse. Otherwise the whole chunk gets a 422 and nothing is kept.
-- A group must arrive whole in one chunk. One group is ≤ `MAX_GROUP` (20), so it always fits.
-- **Idempotent:** a repeated `chunk_index`, or a `group_id` that is already queued or scored, returns `200 {"duplicate": true}`. The files are discarded immediately. This makes retry-after-timeout safe.
-- Response `202 {"accepted_groups": ["g07", "g08"], "queued_groups": 5}`. It returns as soon as files are on disk, typically in a few seconds.
+SPECS §7 rules 1 and 3 and CLAUDE.md privacy rules 1, 3 and 6 change to allow
+this; the CLAUDE.md wording is proposed with this plan, and SPECS changes in B1.
 
-Errors: 404 (unknown/expired job), 409 (job finalized), 413 (chunk too big),
-422 (manifest mismatch, >20 photos in a group, bad format), 503 (queue full,
-with `Retry-After`; optional backpressure to bound on-disk dwell).
+### 9.5 Phone storage
 
-### 9.3 `POST /jobs/{job_id}/finalize`
+**One shoot at a time.** Starting a new shoot deletes the previous one, on the
+phone and on the Pi.
 
-`{"total_groups": 19}` → `202`. After this the job reaches `done` once every
-group is `scored` or `failed`. A mismatch with groups received gives a 422.
+**API: IndexedDB** (database `photorank-shoot`, version 1) holds everything:
+state, shrunk copies, thumbnails and shortlisted originals. Why not OPFS:
+- Resume has to trust that a photo's blob and its record exist together. IndexedDB writes both in one transaction. OPFS files can't be committed together with the state that names them, so every resume would first have to find and remove orphans.
+- Chrome keeps large IndexedDB blobs as separate files, so blobs cost no more than they would in OPFS.
+- OPFS's strength is fast in-place writes from a worker (`createSyncAccessHandle`). That matters for databases, not for photos written once.
 
-### 9.4 `GET /jobs/{job_id}`: poll (small, cheap)
+If B2 finds IndexedDB writes slowing the prepare step, OPFS for the blobs
+alone is the fallback.
+
+| Store | Key | Holds |
+|---|---|---|
+| `shoot` | `"current"` | `shoot_id`, created time, schema and grouping versions, status, each picked file's `(name, size, lastModified)`, the grouping, each set's status and result, the final order, the dial, stars, pick changes, and the run's Details log (§9.8) |
+| `photos` | `photo_id` | shrunk JPEG, thumbnail, capture time and its source, dHash, histogram, prepare status |
+| `originals` | `photo_id` | a copy of a shortlisted original |
+| `meta` | `"pending_delete"` | shoot IDs whose `DELETE` hasn't reached the Pi yet. It outlives the shoot. |
+
+**Size estimate:**
+
+| | Wat Arun (187) | 300 photos |
+|---|---|---|
+| Shrunk copies (about 230 KB) | about 45 MB | about 70 MB |
+| Thumbnails (about 15 KB) | about 3 MB | about 5 MB |
+| State | under 1 MB | under 1 MB |
+| Shortlisted originals (12 MB each, Sony) | 10: about 120 MB; 20: about 240 MB | the same |
+| **Total** | **about 170–290 MB** | **about 195–315 MB** |
+
+Phone-camera originals are smaller (Samsung: about 3–5 MB). Before a run the
+app calls `navigator.storage.estimate()`, needs room for 0.3 MB per photo plus
+20 times the largest picked original, and says how much is missing if there
+isn't. It also calls `navigator.storage.persist()` so that Chrome won't evict
+the shoot when the phone runs low on space; if that is refused, Details says
+so and the run continues. Chrome lets one origin use a large share of the
+disk, so the quota shouldn't bind. B2 confirms it with all 187 photos.
+
+**Cleared** after 24 h, checked at launch and whenever the app returns to the
+upload screen (never mid-screen), or on **New shoot**. Clearing also sends
+`DELETE /shoot/{id}`, so the Pi's 7 days are a backstop rather than the norm.
+A `DELETE` that fails (offline, signed out) is kept in `pending_delete` and
+tried again at the next launch.
+
+**Shortlisted originals are copied as they join the shortlist.** That happens
+when the final round returns (the dial's default top 10), when the dial
+widens, and when a photo is starred. The copy reads the bytes
+(`await file.arrayBuffer()`) and stores a new Blob, so it never depends on the
+picker's file handle. A photo that leaves the shortlist has its copy deleted.
+The zip therefore works even if Android has killed the app since. If the
+handles are already gone when a photo joins the shortlist (the app was killed
+before the final round), the review screen says "Re-select your photos to add
+the originals". The re-pick is matched by `(name, size, lastModified)`, and
+only shortlisted originals are copied.
+
+**Resume.** On launch, an unfinished shoot carries on where it stopped:
+
+| Stopped during | On reopening |
+|---|---|
+| Prepare | "Re-select your photos to continue (112 of 187 prepared)". File handles don't survive a kill. The re-pick is matched by `(name, size, lastModified)` and only unprepared photos are prepared. |
+| Set round | A set with a stored result is never sent again. Sets that were in flight are sent again, which is safe (§10.2). |
+| Final round | The final request is sent again (photo IDs only). |
+| Review | Exactly as left: dial, stars, pick changes. |
+
+A Web Lock (`navigator.locks`) lets only one tab run a shoot, so a second
+tab, or the sign-in tab (§9.8), never sends the same sets twice.
+
+### 9.6 Review screen
+
+- **Ranked list:** the final order. Each card shows the rank, a thumbnail, the final round's reason in quotes, and its set ("Set 12 · 17:02"). In a larger shoot, expanding a card shows its set-round breakdown, rendered by the existing `RankCard`, `AxisBar` and `buildBreakdown()` (zero-weight axes hidden).
+- **Dial:** 5 | 10 | 20, default 10. It cuts the ranked list. Photos below the cut stay visible, dimmed, so any of them can be starred.
+- **Stars:** the shortlist is the dial's cut, plus starred photos, minus unstarred ones. Moving the dial keeps manual stars and unstars. The header reads "187 photos · 35 sets · Shortlist 10".
+- **Sets view:** one row per set, in shooting order, with its top 3 (from the set round, or by final rank in a small shoot) and the reason chip for the boundary before it (§7.5). Tapping a photo makes it the set's pick (§9.3).
+- **Viewer:** tapping any photo opens v1's full-screen viewer (`PhotoViewer.jsx`). It shows the original when it is in memory or copied, else the shrunk copy.
+- **Left out**, as in v1: every picked photo that isn't ranked, with why: couldn't prepare (with Details), too large, or in a set that was left out after failing.
+- Buttons: **Download zip** (primary), **Share** (secondary), **New shoot**.
+
+### 9.7 Output
+
+- **Zip** of the shortlisted originals in rank order: `01_DSC00045.JPG`, `02_…`. Each entry is the rank, an underscore, and the original's own name. The zip is built on the phone from the `originals` store and written uncompressed (STORE), because JPEGs don't compress. It is assembled as a Blob from the stored blobs plus the zip headers, so no photo is held in memory twice; computing the CRC-32s reads each file once. Either a small hand-written writer (about 100 lines, with tests) or `fflate`; no zip64 is needed under 4 GB. It is saved through an `<a download>` link, into the phone's Downloads. The originals keep their own EXIF. The zip never leaves the phone unless the user shares it.
+- **Share** (secondary button): `navigator.share({files})` with the shortlisted originals, for Instagram or WhatsApp, after checking `navigator.canShare()`. Chromium has capped the number of files and the total size of one share; 10 Sony originals are about 120 MB. B5 finds out the phone's limits. If they bind, share in batches that fit, or say what didn't fit.
+
+### 9.8 Must handle
+
+**Cloudflare Access expiring mid-run.**
+- *How the phone detects it.* Every Full-shoot call goes through one helper, `shootFetch()`, with `redirect: "manual"` and `cache: "no-store"`. An expired session comes back as one of these, all classed as `kind: "auth"`:
+  - `response.type === "opaqueredirect"`. Access redirects to its login host; with the default `redirect: "follow"` this would surface as a CORS network error that looks exactly like being offline.
+  - a 401 or 403;
+  - a `text/html` body where JSON was expected.
+
+  A network error is not called offline until a probe of `GET /shoot/limits` (same options) has also failed. If the probe comes back as a redirect, it is auth. "Offline" is shown only when `navigator.onLine` is false.
+- *Before a run* the app probes once, so an expired session is caught before 187 photos are prepared.
+- *On auth* it stops sending (requests in flight finish, or come back as auth too), keeps everything in phone storage, and shows: "Your sign-in has expired. Sign in again to carry on. Your photos and progress are saved on this phone." Never "offline".
+- *Sign in again* opens `/?signin=1` in a new tab. Access shows its login there and returns to that URL. The app in that tab sees `signin=1`, shows "Signed in. Go back to PhotoRank.", and runs nothing (the Web Lock, §9.5). The original page probes on `visibilitychange` and resumes by itself once the probe returns JSON. The original page keeps its file handles this way, which navigating it to the login page would lose. If the tab can't be opened, the app falls back to `location.assign("/")` and resumes from storage (§9.5). B2 confirms that the installed app and the tab share the Access cookie.
+- *To test it on the phone:* mid-run, open `https://photorank.job-joseph.com/cdn-cgi/access/logout` in a browser tab, then go back to the app.
+- Quick pick's `rankPhotos` gets the same detection through the shared helper. v1 is otherwise unchanged.
+
+**Auto-update never reloads during a run.**
+- `src/lib/freshness.js` reloads only on the upload screen with nothing picked. Phase B adds a third condition: no shoot in phone storage. Everything else waits for **New shoot**. A reload would drop the in-memory file handles.
+- Shoot-mode code is never loaded with `import()`. A deploy rebuilds `frontend/dist`, which deletes the old build's chunks, and the SPA fallback answers a missing chunk with `index.html`, so a lazy load mid-run would fail. Shoot mode ships in the entry bundle.
+- The service worker never reloads the page (there is no `controllerchange` handler). It stays that way.
+- A build that finds a stored shoot with a schema or grouping version it can't continue says so and offers **Start over**. It never guesses.
+
+**A "Details" line for phone-only failures, across the whole run.** One log per
+shoot, stored with it (so it survives a kill), cleared with it, and never
+sent. Each entry has the stage, the photo's name, the browser's own error, and
+the file's type and size; the browser version is recorded once. Stages: read
+tags, too large, decode (both decoders), re-encode, store (for example
+`QuotaExceededError`), wake lock, persist refused, copy original, zip, and
+share. It is shown like v1's collapsible Details (`PrepDetails.jsx`, wording in
+`lib/unprepared.js`) on the progress and review screens, grouped by stage with
+counts. Server errors are not in it: they carry no browser detail, and each
+set's or the final round's status already shows them.
+
+**Privacy: no photo metadata leaves the phone beyond this table.**
+
+| Data | Leaves the phone? | Kept |
+|---|---|---|
+| The shrunk 1.5 MP JPEG, with no metadata | Yes: to the Pi, which sends it to Gemini | On the Pi up to 7 days (§9.4). The Pi rejects any upload that isn't one (§10.1). |
+| Its upload name (`photo_id`, such as `DSC00045.JPG`) | Yes, as in v1 | Not stored: the Pi names files by a hash. Never logged. |
+| Which set a pool photo belongs to (`set_id`) | Yes, in the final request | Not stored. Gemini sees only "same set" lines between positions. |
+| Capture time, orientation, frame size, fingerprints, any other EXIF | No | In phone storage, 24 h |
+| Originals | No | Shortlisted copies in phone storage, 24 h. The zip is built on the phone. |
+| The Details log | No | With the shoot, 24 h |
+
+Shoot mode sends neither `capture_times` (grouping happens on the phone) nor
+`orientations` (nothing stripped is uploaded), so in Full shoot no EXIF value
+leaves the phone at all. CLAUDE.md privacy rule 6 is amended to say so and to
+allow the Pi's copies; the wording is proposed with this plan.
+
+### 9.9 Evaluation
+
+- **Labeller** (`scripts/label_shoot.py`, step B0). `--key eval/<shoot>/answer_key.json` starts from an existing key's sets and picks instead of the engine's proposal, so Wat Arun's sets aren't labelled again. A new **Top 10** mode marks up to 10 photos across the whole shoot ("7 of 10"; T in the viewer). The page still shows no scores or rankings. A one-photo set's pick defaults to its only photo, so an all-unique shoot needs only its top 10.
+- **Key format.** An optional `"top10": ["DSC00045", …]`: 10 different photos of the shoot (all of them if it has fewer), in any order (§12.1). `eval_shoot.py:resolve_key()` and `core.js:validateKey()` check it the same way, and the existing test that they agree covers it.
+- **A new stage, `--stage final`,** in `scripts/eval_shoot.py`, runs the app's path through the same code as the API (`core/final.py`: the pool and the final call): predicted grouping, the set round (from the score cache), the pool, the final round (`--runs 3`, cached by pool), and the dial. It reports each metric as a mean and range over runs:
+
+| Metric | Definition |
+|---|---|
+| **Top-10 overlap** | how many of your top 10 are in the dial's top 10 |
+| **Top-20 recall** | how many of your top 10 are in the dial's top 20 |
+| Pool coverage | how many of your top 10 reached the pool: the ceiling for both of the above |
+| Set-winners baseline | both numbers for the set round alone: set №1s ordered by set score, no final round |
+| Random baseline | 10 × 10 ÷ N for the overlap, 20 × 10 ÷ N for the recall |
+| Oracle grouping | the same metrics with the key's sets instead of the predicted ones |
+| Final-call latency | by pool size |
+
+- A small shoot skips the set round, as the app does. Its grouping is scored against its key too (all one-photo sets), because the same-set hint depends on it.
+- **No pass bar yet.** B6 measures Wat Arun and reports the numbers; the owner sets the bar after.
+- **Second reference shoot:** about 20 photos, all unique, supplied by the owner, keyed with `top10` only at `eval/<name>/answer_key.json`. It exercises the small-shoot path. The photos stay in git-ignored `input/`.
+- **Label first.** B0 comes before every other step so that the top 10s are marked before any final ranking has been seen, and can't copy it.
+
+### 9.10 V2-REVIEW findings in Phase B
+
+| Finding | In Phase B |
+|---|---|
+| J1: no deadline | A per-attempt Gemini timeout and a per-request time budget (§10.1). |
+| J2: a group over the chunk cap | One set per request, 1.5 MB per file, and no stripped originals in shoot mode (§9.2). |
+| J3, J4, J8, J10 | Moot: there is no job system. Sending a set again is the retry (§10.2). |
+| J5: swap | The copies are on disk on purpose now (§9.4). Request parsing in `/tmp` is as in v1. |
+| J6: `PrivateTmp` | Parked (§9.12). The store doesn't depend on it (§9.4). |
+| J7: `DELETE` during scoring, the second copy | A set is scored in place from the store, with no `ingest()` copy. The phone aborts its own requests before it sends `DELETE`, and a deleted shoot refuses writes for an hour (§10.1). Anything left over is swept within 7 days. |
+| J9 | Built: §10. |
+| G4: a forced split can't be merged back | Moot: merge is out of scope. |
+| S1: the no-face fallback | Unchanged from Phase A. |
+
+### 9.11 Out of scope
+
+- HEIC. Full shoot takes JPEG only; a HEIC is named as not prepared.
+- Merge and split controls.
+- "New set?" suggestions.
+- Profiles in shoot mode. `SHOOT_WEIGHTS` is fixed.
+- AI beyond the final round: no captions, edits or extra calls.
+- Gallery albums. The zip download is the only thing written to the phone outside the app.
+- Other users: accounts, sharing, more than one phone.
+
+### 9.12 Parked leftovers (not part of Phase B)
+
+- Confirm `PrivateTmp=true` on `photorank.service` (V2-REVIEW J6). The live unit doesn't set it (checked 2026-11-29).
+- Q15: does the offline app shell work in production? The service worker skips every request to `job-joseph.com`, which is also the app's own host (Appendix A.10.7).
+- Check Vane (`trade.job-joseph.com`) for the manifest-behind-Access problem: its manifest link may need `crossorigin="use-credentials"` (LEARNINGS 2026-11-28).
+
+---
+
+## 10. Phase B: API contract
+
+### 10.1 Common rules
+
+- **Routes:** `https://photorank.job-joseph.com/shoot/…`, declared before the static mount, as `/rank` is. v1's `POST /rank` and `GET /health` are unchanged.
+- **Auth:** Cloudflare Access at the edge, as for `/rank`, with no app code. A request without a valid session never reaches the app: Access answers it with a redirect to its login host (§9.8 says how the phone tells). The service worker never caches these routes; it skips this host and every non-GET request.
+- **IDs:**
+  - `shoot_id`: 32 lowercase hex characters, random, made by the phone (`crypto.randomUUID()` without its dashes).
+  - `set_id`: `s` and 2–3 digits.
+  - `photo_id`: the upload name, as in v1 (SPECS §6.1). The phone makes it unique across the whole shoot (`lib/uploadNames.js`). At most 255 bytes, with no `/` and no NUL.
+- **Uploads** (`sets` and `photos`): multipart, field `files`, each part's filename its `photo_id`. Every file must be a shrunk JPEG, or the request is a 422 and nothing from it is kept:
+  - it decodes;
+  - 1,470,000–1,530,000 pixels (1.5 MP ± 2%);
+  - at most 1.5 MB;
+  - only the segments a decoder needs (SOI, APP0/JFIF, DQT, SOFn, DHT, DRI, SOS, RSTn, EOI) and nothing after EOI. This is the allowlist `src/lib/stripJpeg.js` already applies.
+- **Size:** at most 20 files a request. With 1.5 MB each that is 30 MB, so a `Content-Length` over 32 MB is a 413 before parsing. Cloudflare's own limit is 100 MB.
+- **Time:** Cloudflare drops a request after 100 s (524). Each request has a server budget of 85 s. A set's Gemini attempt times out at 45 s (google-genai `HttpOptions.timeout`), and the existing retries run only while the budget still allows a full attempt. The final round makes one attempt, of up to 80 s. A request that runs out of budget is a 504 `deadline`.
+- **Errors:** JSON `{"detail": {"code": "…", "message": "…"}}`. Where the phone needs a list to act on, `photo_ids` is added; it is never logged.
+- **Logging:** status, code, counts and timings only. Never photo IDs, set membership, Gemini replies or notes (privacy rule 2).
+- **Idempotency:** a write is keyed by `(shoot_id, photo_id)` and replaces that file (written to a temporary name, then renamed). The Pi stores no scores, so a set sent again is scored again, and the phone keeps the first result it received. Sending again is always safe.
+- **Deleted shoots:** `DELETE` keeps the `shoot_id` on an in-memory list for an hour. A write to it in that hour is a 410 `deleted` and stores nothing, so a stale request can't bring a deleted shoot back.
+
+### 10.2 `POST /shoot/{shoot_id}/sets/{set_id}`: score one set
+
+**Request:** multipart, `files` holding the set's 1–20 shrunk JPEGs in
+shooting order. Nothing else: no capture times, no orientations.
+
+**Server:** validate every file (§10.1), store them, then score in place:
+`compute_burst_scores()` for each photo and one Gemini call for the set
+(`core/shoot.py:score_group`, forced spread off), ranked by `rank_group()` with
+`SHOOT_WEIGHTS`.
+
+**Response 200:**
 
 ```json
 {
-  "job_id": "j_9b2e…",
-  "status": "scoring",
-  "groups_total": 19,
-  "groups_received": 19,
-  "groups_scored": 7,
-  "groups_failed": 0,
-  "latest_seq": 7,
-  "updated_at": 1759480321
+  "shoot_id": "9f2c41d07a3e4b8c9d10e2f3a4b5c6d7",
+  "set_id": "s07",
+  "status": "scored",
+  "photo_count": 5,
+  "face_detected_count": 5,
+  "winner_photo_id": "DSC00045.JPG",
+  "top3": ["DSC00045.JPG", "DSC00043.JPG", "DSC00047.JPG"],
+  "weights": { "face_sharpness": 0.1, "expression": 0.3, "subject_focus": 0.3, "composition": 0.3,
+               "camera_engagement": 0.0, "exposure": 0.0, "sharpness": 0.0, "face_exposure": 0.0 },
+  "gemini_latency_s": 6.4,
+  "ranked": [ /* §8.1 per-photo objects in final_rank order, each with its score_breakdown */ ]
 }
 ```
 
-### 9.5 `GET /jobs/{job_id}/results?since=<seq>`: incremental fetch
+This is `core/shoot.py:group_result()`'s object (the old group object, A.9.5) plus
+the IDs, `top3`, the weights and the latency.
+
+**Errors:**
+
+| Status | `code` | When | The phone |
+|---|---|---|---|
+| 422 | `bad_request` | a malformed ID, 0 or more than 20 files, a repeated `photo_id` | fails the set; Details (it's a bug) |
+| 422 | `not_shrunk` | a file fails validation (`photo_ids` lists them) | fails the set; Details (it's a bug) |
+| 413 | `too_large` | over 32 MB | fails the set; Details (it's a bug) |
+| 410 | `deleted` | the shoot was deleted in the last hour | drops the request (it's stale) |
+| 500 | `config` | no Gemini key | stops the run: "Scoring is unavailable" |
+| 502 | `gemini_failed` | Gemini failed after its retries | retries (§10.7) |
+| 503 | `sweep_failed` | storage cleanup is failing (§9.4) | stops the run and says so |
+| 504 | `deadline` | the 85 s budget ran out | retries |
+| 507 | `store_full` | the store is over its cap (§9.4) | stops the run and says so |
+
+Photos stored before a 502 or 504 stay stored, since they are valid, and the
+retry replaces them.
+
+### 10.3 `POST /shoot/{shoot_id}/photos`: store only
+
+For a shoot of 40 photos or fewer, and for sending again any photos the final
+round reports missing. The request is as in §10.2, with 1–20 files; they are
+validated and stored, never scored.
+
+**Response 200:** `{"shoot_id": "…", "stored": 20}`. **Errors:** as §10.2,
+without the Gemini ones (500, 502, 504).
+
+### 10.4 `POST /shoot/{shoot_id}/final`: rank the pool
+
+**Request** (JSON), 2–60 photos in shooting order, each already stored:
 
 ```json
 {
-  "job_id": "j_9b2e…",
-  "status": "scoring",
-  "mode": "shoot",
-  "weights": { "face_sharpness": 0.30, "expression": 0.30, "...": "..." },
-  "latest_seq": 9,
-  "groups": [
-    {
-      "group_id": "g08",
-      "seq": 8,
-      "status": "scored",
-      "photo_count": 11,
-      "face_detected_count": 10,
-      "winner_photo_id": "DSC01118.JPG",
-      "ranked": [ /* §8.1 per-photo objects, sorted by final_rank */ ]
-    },
-    {
-      "group_id": "g09",
-      "seq": 9,
-      "status": "failed",
-      "error": { "code": "gemini_failed", "message": "Scoring engine didn't respond for this set." }
-    }
+  "photos": [
+    { "photo_id": "DSC00003.JPG", "set_id": "s01" },
+    { "photo_id": "DSC00004.JPG", "set_id": "s01" },
+    { "photo_id": "DSC00012.JPG", "set_id": "s02" }
   ]
 }
 ```
 
-Results are held only until the job is deleted or expires.
+`set_id` only feeds the same-set hint (§9.3).
 
-### 9.6 `DELETE /jobs/{job_id}`
+**Response 200:**
 
-Removes tmp files (if any remain) and results immediately. Returns `204`.
-Called on "New shoot" and "Cancel".
+```json
+{
+  "shoot_id": "9f2c41d07a3e4b8c9d10e2f3a4b5c6d7",
+  "pool_size": 60,
+  "prompt_version": "final-1",
+  "gemini_latency_s": 52.1,
+  "order": [
+    { "rank": 1, "photo_id": "DSC00045.JPG", "reason": "Genuine laugh, clean background, the spires frame her" },
+    { "rank": 2, "photo_id": "DSC00112.JPG", "reason": "…" }
+  ]
+}
+```
 
-### 9.7 Re-scoring after a merge
+`order` names every pool photo exactly once. `prompt_version` lets the
+evaluation tell results from different prompts apart.
 
-There is no special endpoint. The client creates a **new one-group job** from
-IndexedDB blobs and goes through the same create/chunk/finalize/poll path.
-This keeps the server surface small.
+**Errors:**
 
-### 9.8 Server lifecycle and privacy guarantees
+| Status | `code` | When | The phone |
+|---|---|---|---|
+| 422 | `bad_request` | fewer than 2 or more than 60 photos, a repeat, a malformed ID | fails the round; Details (it's a bug) |
+| 404 | `unknown_shoot` | nothing is stored for this shoot (deleted, or swept) | sends the pool again with §10.3, then retries once |
+| 409 | `missing_photos` | some photos aren't stored (`photo_ids` lists them) | sends those with §10.3, then retries once |
+| 410 | `deleted` | the shoot was deleted in the last hour | drops the request |
+| 500 | `config` | no Gemini key | stops: "Scoring is unavailable" |
+| 502 | `gemini_failed` | the reply was unusable (bad JSON, or not every photo exactly once) | retries once |
+| 504 | `deadline` | the 80 s attempt timed out | retries once |
 
-- Each chunk is written to `/tmp/photorank_job_{job_id}/{group_id}/`. Each group's directory is deleted in a `try/finally` straight after that group is scored or fails. **Photos live on the Pi only from chunk receipt to group completion** (typically under a minute), not for the whole job.
-- **TTL reaper:** every 60s, jobs idle for more than 30 min are deleted (files and results).
-- **Startup sweep:** on process start, delete every `/tmp/photorank_job_*` and `/tmp/photorank_*`. `try/finally` doesn't run on power loss or a SIGKILL. The sweep closes that gap. Optional: mount the job root on `tmpfs` (Q11).
-- **Rule change to flag:** SPECS §7.3 says nothing persists between requests. Full shoot mode needs job state, which is **scores in memory** across requests for the job's lifetime, plus photos across the gap between chunk upload and group scoring. This is the minimum an async job model requires. It needs explicit sign-off (Q1).
-- Logging: job_id, counts, group sizes, timings, status codes. **Never** filenames or manifests.
-- **Single uvicorn worker required.** Job state is in-process memory. Multiple workers would route polls to a process that doesn't know the job. Verify the systemd unit (Q10). A Pi restart loses all jobs. The client sees a 404 and re-uploads the groups it has no result for from IndexedDB, with no user action needed.
+### 10.5 `DELETE /shoot/{shoot_id}`
 
-### 9.9 Expected timing (180 photos, about 19 groups)
+Deletes the shoot's directory and returns 204, also when there was nothing to
+delete. The phone sends it on **New shoot** and when it clears a shoot after
+24 h, each time after aborting its own requests for that shoot. One that fails
+is retried at the next launch (§9.5). In production `DELETE` is same-origin;
+the dev server runs on another origin, so it needs `DELETE` added to the CORS
+`allow_methods`.
 
-| Step | Estimate | Notes |
+### 10.6 `GET /shoot/limits`
+
+The phone's pre-flight check and sign-in probe (§9.8), and the limits it
+works to:
+
+```json
+{
+  "status": "ok",
+  "max_set_photos": 20,
+  "max_final_photos": 60,
+  "small_shoot_max": 40,
+  "target_pixels": 1500000,
+  "pixel_tolerance": 0.02,
+  "max_file_bytes": 1572864,
+  "retention_days": 7,
+  "sweep_ok": true
+}
+```
+
+No side effects, and sent with `Cache-Control: no-store`. The phone's own
+constants must match these. A mismatch means a stale page (both ship from one
+repo), so the app says so instead of working around it, and updates once the
+shoot ends (§9.8).
+
+### 10.7 The phone's retry rules
+
+| Outcome | Set or photos request | Final request |
 |---|---|---|
-| Phone EXIF + compression + fingerprints | 1.5–3 min | Sequential. Needs measuring on the target phone (§12.6). |
-| Upload about 70 MB | 1–2 min on good 4G/Wi-Fi | Starts after grouping. Pi scoring overlaps with it, because each chunk is scored as soon as it lands. |
-| Face scoring on Pi | ~0.2–0.4 s/photo | Overlaps with Gemini. |
-| Gemini, 19 calls, concurrency 4 | ~5 rounds × 35–45 s ≈ 3–4 min | One call per group. Call latency for groups of up to 20 images is unmeasured. |
-| **Total wall clock** | **~5–8 min** | Target to confirm in Q3. |
+| Network error, 502, 504, 524 or another 5xx | retry after 5 s, then after 20 s; then the set is **failed**, with Retry | retry once after 5 s; then "Couldn't rank the shortlist", with Retry |
+| Auth (§9.8) | pause the run; after sign-in, send again what was in flight | the same |
+| 404, 409 | not used | send the missing photos (§10.3), then retry once |
+| 410, 413, 422, 500, 503, 507 | stop that request and show the code's message; 413 and 422 also go to Details (each is a bug) | the same |
+| The app went to the background mid-request | send it again on return | the same |
 
-No single HTTP request comes near 100s.
-
----
-
-## 10. Frontend
-
-### 10.1 Upload screen
-
-- Segmented control at the top: **Quick pick** (v1, 2–20) | **Full shoot** (2–300). Quick pick is the default and v1's UI is untouched under it.
-- Full shoot hides the profile selector (Q5) and shows "For an ordered shoot from one session. We'll split it into sets and pick the best of each."
-- If a resumable session exists in IndexedDB, show: "Resume your shoot from earlier (180 photos, 12/19 sets scored)" with **Resume** / **Discard**.
-
-### 10.2 Progress screen
-
-Three real stages, unlike v1's cosmetic progress:
-1. **Preparing**: `n / N` compressed (local, exact).
-2. **Grouping**: instant. Shows "Found 19 sets".
-3. **Uploading and scoring**: two bars from real data. Uploaded groups out of total (client), and scored groups out of total (from `GET /jobs/{id}`).
-
-As soon as the first group is scored, the user can open the results list while
-the rest continues.
-
-### 10.3 Results: set list
-
-> **DECIDED (2026-11-26): show each set's top 3 for the user to choose from,
-> not one winner.** On Wat Arun (oracle grouping, spread off, combined weights)
-> the owner's pick is the model's #1 in 46% of sets but in its top 3 in 81%.
-> The user's choice becomes the set's pick, as an override does today
-> (§10.4). The rows below still describe a single winner until Phase B
-> rewrites them.
-
-- Header: "180 photos · 19 sets · 4 starred". **Shortlist** button. A warning chip if capture times were missing.
-- One row per set, in shooting order:
-  - Winner thumbnail (from the IndexedDB blob), set number, time range ("17:02–17:04"), photo count.
-  - Winner's `final_score` and **AI note in quotes** (transparency: reasoning visible without tapping).
-  - Small reason chip for the boundary before it ("new set: 2 min gap" / "scene changed"), so a wrong split can be spotted and understood.
-  - ★ star toggle.
-  - An "Your pick" badge if overridden. A "Re-scoring…" or "Couldn't score: Retry" state where relevant.
-- Bulk action: "Star all winners" (Q8).
-
-### 10.4 Results: set detail (tap a set)
-
-- All photos in the set, in rank order. Each expands to the full breakdown using the existing `RankCard` / `AxisBar` / `buildBreakdown()`. The face axes are already supported.
-- **"Make this the pick"** on any photo stores `overrides[group_id] = photo_id` (client only). The AI's #1 stays visible as "AI pick" for comparison. Overrides are never sent to the server.
-- **Merge with previous set** (button at the top of the set):
-  - The two sets were scored in different Gemini calls, so their scores aren't directly comparable (LEARNINGS: relative scoring within a batch).
-  - Show a provisional combined ranking right away, labelled "Approximate: re-scoring together…", and send a one-group re-score job (§9.7). Replace the provisional ranking when the job finishes.
-  - Offline: keep the provisional ranking, labelled, with "Re-score when online".
-- **Split here** (on a photo: "start a new set from this photo", in shooting order):
-  - Both halves are subsets of one Gemini call, so the scores stay comparable. Re-rank each half **on the device** (renumber `final_rank`, keep `final_score`; tiebreak by original `relative_rank`) with **no network call**.
-  - Overrides or stars on a split or merged group carry to whichever new group contains the overridden photo (Q13).
-- Edits are appended to `session.edits` and persisted, so they survive a tab kill.
-
-### 10.5 Shortlist
-
-- A grid of starred sets' picks (the override if present, else the AI winner) with filenames.
-- Export options (Q8):
-  - **Copy filenames** (`DSC01007, DSC01061, …`) to find the full-resolution originals in the camera roll or Lightroom. Always available.
-  - **Share** the picks through the Web Share API. Originals are used while the `File` handles are still in memory. After a resume, only the compressed 1.5 MP copies are available, and the UI says so.
-
-### 10.6 Cloudflare Access expiry
-
-- **Detection:** every `/jobs` call uses `fetch(..., { redirect: "manual" })`. An expired session shows up as one of:
-  - `response.type === "opaqueredirect"`, because Access 302s to the login host. With the default `redirect: "follow"`, this surfaces as a CORS **network error** that is indistinguishable from being offline.
-  - a 401 or 403
-  - a 200 with a `text/html` content type on an endpoint that should return JSON
-
-  All three map to a new `RankError` kind: `"auth"`.
-- **UX:** a non-destructive banner or screen: "Your sign-in has expired. Sign in again to keep going. Your photos and progress are saved on this phone." The **Sign in again** button does `window.location.assign("/")`. This is a top-level navigation, so Access shows its OTP page and returns to the app. On load, the app finds the IndexedDB session and resumes polling. If the job expired meanwhile, it re-uploads the groups that have no result yet.
-- **Pre-flight:** before starting a full-shoot upload, call `GET /health` with the same detection, so an already-expired session is caught before the user waits through compression and upload.
-- v1 `POST /rank` gets the same detection (it's a shared helper). This is a small, contained improvement to v1 error handling. The v1 flow is otherwise unchanged.
-- Phase C candidate: warn when the session is close to expiry (Q14).
-
-### 10.7 Service worker
-
-- Already bypasses every non-GET request and the `job-joseph.com` host, so `/jobs/*` is never cached. Add an explicit `/jobs` guard and a comment anyway, as belt and braces.
-- The SW never touches IndexedDB.
-- **Found in passing:** because the PWA itself is served from `photorank.job-joseph.com`, the host check `url.hostname.endsWith("job-joseph.com")` matches **every** same-origin request. That includes navigations, which would mean the offline-shell branches never run in production. Worth verifying, since resume-after-kill benefits from the shell opening offline (Q15). Not changed by this doc.
+Every request has a 95 s client timeout (`AbortSignal.timeout`), just under
+Cloudflare's 100 s.
 
 ---
 
 ## 11. Phased build plan
 
-Each phase is independently shippable and has an explicit gate, following the
-ROADMAP pattern.
+Each phase, and each Phase B step, is independently shippable and has an
+explicit gate, following the ROADMAP pattern.
 
-### Phase A: Grouping and shoot scoring engine (CLI + evaluation)
+### 11.1 Phase A: Grouping and shoot scoring engine (CLI + evaluation). Done.
 
 **Goal:** prove the grouping and per-set picks on Wat Arun, from the terminal, before any UI work.
 
@@ -715,7 +962,7 @@ In scope:
 - `core/group.py`: EXIF time (PIL; `SubsecTimeOriginal`), dHash, HSV histogram, the §7.3 decision table, post-pass, and boundary reasons.
 - `core/profiles.py`: `SHOOT_WEIGHTS` plus validation for the 8-axis set.
 - `core/score_vision.py`: `batch_size` parameter and a shoot-mode prompt addendum (and a spread on/off switch for evaluation).
-- `core/rank.py --mode shoot --input <folder>`: group, then face and Gemini scoring per group, then rank. Output JSON in the §9.5 shape plus grouping (§7.5).
+- `core/rank.py --mode shoot --input <folder>`: group, then face and Gemini scoring per group, then rank. Output JSON in the §A.9.5 shape plus grouping (§7.5).
 - `scripts/eval_shoot.py` and the answer-key format (§12).
 - `tests/fixtures/grouping_golden.json` and unit tests for the decision table.
 
@@ -735,6 +982,7 @@ sets) with the chosen defaults, forced spread off, 3 Gemini runs:
 | Oracle top-3 | **79%** (78–81%) | ≥ 80% | 1 point below target; within run-to-run range; **accepted by owner** |
 | MRR | 0.63 | reported | random top-1 baseline 23% |
 | End to end vs oracle top-1 | 44% vs 47% (run 1) | within 10 points | met; 2 shortlist holes |
+| Gemini latency per set call | about **1 s per photo**: about 3 s + 0.8 s per photo (mean 4.4 s for 2 photos, 12.9 s for 13), slowest 16 s over 214 calls | none | for the Phase B estimates (§9.2, §9.3) |
 
 The owner first accepted the gate on the 34-set figures (top-1 46%, top-3
 81%), measured before sets 2 and 8 could be scored. With every set scored, set 2
@@ -752,38 +1000,79 @@ what limits top-1. The full report is `eval_shoot.py --stage all` (§12.7).
 
 *Shippable as:* a working CLI for culling a shoot on the laptop or Pi.
 
-### Phase B: Async jobs API and the full shoot PWA flow (read-only sets)
+### 11.2 Phase B: build steps
 
-**Goal:** the full flow on a real phone for 180 photos, with no boundary editing yet.
+Each step is one PR, mergeable and deployable on its own under CLAUDE.md's
+"Merging and Deploying", with a gate the owner checks on the phone. B1, B2 and
+B5 change how photos are stored, so each needs the owner's OK before it is
+merged ("Stop and ask"). Every step updates CLAUDE.md, SPECS.md and ROADMAP.md
+for what it ships. B0 comes first so the top 10s are labelled before any
+final ranking has been seen (§9.9). The other steps follow the order the
+owner suggested.
 
-In scope:
-- `api/jobs.py` (router mounted in `api/main.py`): §9.1–9.6, in-memory job store, worker pool, per-group deletion, TTL reaper, startup sweep.
-- Frontend: mode toggle, EXIF reader, sequential compression plus fingerprints, `lib/group.js` (passing the golden fixture), IndexedDB session store, chunked upload with retry and idempotency, polling, incremental results.
-- Results: set list, set detail with breakdowns, **override pick**, **stars**, shortlist with copy-filenames export.
-- Access expiry detection and the sign-in-again flow (§10.6). Resume after a tab kill.
-- SPECS, CLAUDE.md, and ROADMAP updated (new mode, API, IndexedDB privacy exception).
+#### B0: Top-10 labeller
 
-Out of scope: merge, split, re-score.
+- **Builds:** `label_shoot.py --key`, the Top 10 mode, the default pick for a one-photo set; `top10` in the key format, `resolve_key()` and `validateKey()`; tests; `eval/README.md` (§9.9).
+- **Gate:** Wat Arun's key gains your `top10`, exported from the labeller and committed. Checked in the labeller page; nothing changes on the phone or the Pi.
 
-**Gate:**
-- 180-photo Wat Arun run end to end on the target phone with no browser crash.
-- Total wall-clock time within the Q3 target.
-- Filesystem check on the Pi: group directories gone after scoring, nothing left after `DELETE` or TTL.
-- Killing the tab during upload and during scoring both resume correctly.
-- An expired Access session shows the sign-in message (not "offline"), and the flow resumes after sign-in.
-- The service worker is confirmed not to cache `/jobs`.
+#### B1: Pi storage, the set endpoint and the sweep timer
 
-*Shippable as:* full shoot mode with auto-grouping. Wrong boundaries can't be fixed yet, but override and star already give a usable shortlist.
+- **Builds:** an `api/shoot.py` router with the §10.1 rules and validation, the store (§9.4), §10.2 sets, §10.5 `DELETE` and §10.6 limits. Scoring in place, with no `ingest()` copy. A per-attempt Gemini timeout and the request budget. `deploy/photorank.service` (adding `StateDirectory`, `StateDirectoryMode` and `UMask`) and `deploy/photorank-sweep.{service,timer}`, with how to install them. SPECS §6 and §7.
+- **Gate (phone):**
+  1. Quick pick still ranks a burst and a set.
+  2. `https://photorank.job-joseph.com/shoot/limits` opens and shows `"sweep_ok": true`. This proves Access and routing.
+  3. I run a smoke script against the Pi with Wat Arun's first 3 sets and report: each set's top 3; the files in `/var/lib/photorank/shoots/` (mode 0600, hashed names, valid JPEGs with no metadata); a set sent twice leaving the same files; a `DELETE` leaving nothing; a back-dated `.created` swept by the timer.
+- **Found out here:** whether google-genai's timeout behaves as expected; whether Chrome's canvas JPEGs pass the allowlist (tested with headless Chromium's output).
 
-### Phase C: Boundary correction and refinement
+#### B2: Phone prepare, group and upload loop
 
-In scope:
-- Merge-with-previous (provisional ranking plus re-score job), split-here (on-device re-rank), edit persistence, and carrying overrides and stars over.
-- Retry for failed groups from IndexedDB.
-- Based on Phase A/B evaluation: eye-region sharpness, adaptive time term, face-based blur gate, session-expiry warning.
-- Share-originals export.
+- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; the 24 h clear with `DELETE` and `pending_delete`; the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
+- **Gate (phone, with Wat Arun's 187 originals):**
+  1. Pick all 187, in two picks if one isn't enough. Preparing finishes without a crash and the screen stays on.
+  2. "Found 35 sets", with the same boundaries as the CLI (`core/group.py`), shown on a debug line.
+  3. Sets fill in with their top 3. The total time is shown.
+  4. Kill the app while preparing, and again during the set round. It resumes: re-selecting is asked for only while preparing, and no scored set is sent again (I check the Pi's request counts).
+  5. Mid-run, open the Access logout URL in a tab (§9.8). The app says "Sign in again", never offline, and carries on after you sign in.
+  6. I deploy a new build mid-run. The run carries on, and the app updates after **New shoot**.
+  7. **New shoot** empties the phone's storage and the shoot's directory on the Pi.
+- **Found out here:** the picker's limit at 187 (Q4); prepare time and memory per photo; IndexedDB quota and write speed with about 45 MB; whether the installed app and a browser tab share the Access cookie; `createImageBitmap` resize support; the 200 MP guard, if the phone can produce such a photo.
 
-**Gate:** a non-technical user fixes a deliberately wrong boundary (one merge, one split) without help. Re-scored merges replace provisional rankings. No regressions in Phase B gate items.
+#### B3: The final round and the small-shoot path
+
+- **Builds:** `core/final.py` (the pool rule, the final prompt, parsing `order` with strict IDs), §10.3 photos and §10.4 final; on the phone, the pool, the final request, a plain ordered list with reasons, and the small-shoot path.
+- **Gate (phone):**
+  1. Wat Arun ends in a 60-photo ordered list, each photo with its reason. The final round's time is shown.
+  2. A shoot of 40 photos or fewer skips the set round: the second reference shoot once you supply it, until then 30 photos from Wat Arun.
+  3. Kill the app during the final round. It resumes without uploading anything again.
+- **Found out here:** final-call latency and reliability at 60 images, which decides whether to split (§9.3); whether Gemini names all 60 photos exactly once.
+
+#### B4: Review screen and dial
+
+- **Builds:** §9.6: the ranked list, the dial, stars, the sets view with each set's top 3 and pick changes, the viewer, and Left out.
+- **Gate (phone):** the dial at 5, 10 and 20 cuts the list; stars add and remove; changing a set's pick puts the new pick in place, marked; the viewer opens originals; the shortlist survives killing the app. Note how often you change a set's pick: it decides the Re-rank button (§9.3).
+- **Found out here:** whether many thumbnails at once need lazy loading.
+
+#### B5: Output
+
+- **Builds:** originals copied as they join the shortlist, the re-select prompt, the zip writer, and Share (§9.5, §9.7).
+- **Gate (phone):**
+  1. Download the top-10 zip and open it in Files: 10 originals named `01_…` to `10_…`, at full resolution, with their EXIF.
+  2. Star a photo, kill the app, reopen it: the zip still has every shortlisted original.
+  3. Share opens the share sheet and posts to WhatsApp.
+- **Found out here:** storage for 20 originals; Chrome's limits on one share (§9.7).
+
+#### B6: Evaluation
+
+- **Builds:** `eval_shoot.py --stage final` and its report (§9.9); runs on Wat Arun (3 runs) and on the second shoot once supplied; a LEARNINGS entry.
+- **Gate:** the numbers are in the PR and LEARNINGS, and you set the pass bar.
+- **Found out here:** whether pool coverage caps recall, which happens when photos in your top 10 aren't in their set's top 2.
+
+### 11.3 After Phase B
+
+Candidates only, none planned: a Re-rank button after pick changes (§9.3);
+uploading sets while later photos are still being prepared; a warning before
+the Access session expires (Q14); and Phase A's leftovers, which are
+eye-region sharpness, the adaptive time rule and a face-based blur gate.
 
 ---
 
@@ -811,6 +1100,7 @@ Rules for whoever labels it:
 - Sets must cover every photo, contiguously, with no overlaps. The harness validates this.
 - Exactly **one** pick per set: the frame you would post.
 - Optional `"acceptable": ["DSC01008"]` for near-ties, reported as a separate lenient metric only.
+- Optional `"top10": ["DSC01007", …]` (Phase B, §9.9): the 10 photos you would post from the whole shoot, all different, all in the shoot (every photo if it has fewer than 10), in any order. Feeds the shortlist metrics only.
 - **What makes a new set** (Q17, decided): a new set is any photo the owner might post alongside the others as its own photo. The same spot with a framing change (e.g. full-length to headshot) counts as a **new** set.
 
 ### 12.2 Boundary metrics
@@ -875,7 +1165,7 @@ that range.
 
 - Face detection rate on Wat Arun (`face_detected` false share) and top-1 restricted to face-detected sets.
 - **Resolution ablation:** `face_blur_raw` ranking at 1.5 MP vs 3 MP vs full resolution face crops. Does 1.5 MP downscaling hide the f/1.4 focus misses we rely on? This decides Q18.
-- Gemini latency per call vs group size (5, 10, 15, 20 images), **re-measured on `gemini-3.8-flash` (thinking level "low")**. The §9.9 estimates came from 2.0 Flash and must not be reused.
+- Gemini latency per call vs group size (5, 10, 15, 20 images), **re-measured on `gemini-3.8-flash` (thinking level "low")**. The old job-timing estimates (A.9.9) came from 2.0 Flash and must not be reused. *Measured 2026-11-26 for sets of 2–13: §11.1.*
 - Full-image `blur_raw` distribution on good frames, to confirm turning the v1 blur gate off was right.
 
 ### 12.5 Phone-path parity
@@ -886,9 +1176,9 @@ decision table on those features and on PIL-extracted features. Pass if the
 boundary sets are identical. If not, the evaluation reports which pairs
 differ and by how much.
 
-### 12.6 Device metrics (Phase B gate)
+### 12.6 Device metrics (Phase B, step B2's gate, §11.2)
 
-- Peak memory and crash-free completion for 180 × 10 MB on the target Android phone.
+- Peak memory and crash-free completion for 187 × 12 MB on the target Android phone.
 - Time per stage (prepare, upload, scoring) and total wall clock.
 - Resume tests: kill during compression, upload, and scoring.
 
@@ -907,11 +1197,17 @@ locally because this runs on the developer's own machine with their own
 photos. The service privacy rules (no caching on the Pi) don't apply to an
 offline eval cache, but the cache contains only numbers and filenames.
 
+### 12.8 Shortlist metrics (Phase B)
+
+The `top10` key field, the `--stage final` metrics and the second reference
+shoot are specified in §9.9.
+
 ---
 
 ## 13. What stays the same (v1 guard rails)
 
-- `POST /rank`, auto burst/set detection, profiles, profile switcher, `sessionStorage` persistence, and the v1 screens are unchanged. The only shared-code change is the Access-expiry detection in `api.js` (§10.6), which only makes error messages more accurate.
+- `POST /rank`, auto burst/set detection, profiles, profile switcher, `sessionStorage` persistence, and the v1 screens are unchanged. The only shared-code change is the Access-expiry detection in `api.js` (§9.8), which only makes error messages more accurate.
+- Quick pick's privacy rules are unchanged: every photo is deleted before `/rank` responds. Only Full shoot keeps shrunk copies on the Pi (§9.4).
 - Gemini is still never asked about sharpness or exposure.
 - Every score still carries the full breakdown. Nothing is shown as a bare number.
 - No default scores on failure.
@@ -925,23 +1221,421 @@ These are deliberately not decided here. Each one names the default this doc
 assumed so work isn't blocked. Owner review on 2026-10-03 marked each item
 **DECIDED**, **DEFAULT ACCEPTED** (the assumed answer stands), or left it open.
 
-1. **Privacy rule change on the Pi.** The async job model needs per-job state across requests: scores in memory until fetched or expired (30 min idle), and photos on disk from chunk receipt until their group is scored. Is this acceptable as an amendment to SPECS §7.3 ("no caching, nothing persists between requests")? *Assumed: yes, with per-group deletion, TTL reaper, and startup sweep.* **DECIDED (2026-10-03):** Yes. Per-job state is approved as an amendment to SPECS §7.3, with per-group deletion, TTL reaper, and startup sweep as described. **No longer needed (2026-11-26):** with one set per synchronous request (J9, §9 note) there is no per-job state, so v1's guarantee holds unchanged.
-2. **DEFAULT ACCEPTED.** **Max photos per shoot.** *Assumed 300.* Is there a real upper bound (e.g. a 600-photo wedding)?
-3. **DEFAULT ACCEPTED.** **Time budget.** What end-to-end wall-clock time is acceptable for 180 photos? *Assumed ≤ 8 min*, since v1's < 90s target doesn't scale.
-4. **Picker limits on the target phone.** Does the Android photo picker allow 180 selected at once through `<input type=file multiple>`? Some devices cap a single selection (often around 100). *Assumed: additive selection covers it.* Needs a device test.
-5. **DEFAULT ACCEPTED.** **Profiles in full shoot mode.** Should the user's profile (family/portrait/…) apply, for example blended as `face_sharpness w + (1−w) × profile`? Or is one fixed `SHOOT_WEIGHTS` set enough? *Assumed: fixed SHOOT_WEIGHTS for A–B.*
+1. **Privacy rule change on the Pi.** The async job model needs per-job state across requests: scores in memory until fetched or expired (30 min idle), and photos on disk from chunk receipt until their group is scored. Is this acceptable as an amendment to SPECS §7.3 ("no caching, nothing persists between requests")? *Assumed: yes, with per-group deletion, TTL reaper, and startup sweep.* **DECIDED (2026-10-03):** Yes. Per-job state is approved as an amendment to SPECS §7.3, with per-group deletion, TTL reaper, and startup sweep as described. **No longer needed (2026-11-26):** with one set per synchronous request (J9, §10; the old note is in A.9) there is no per-job state, so v1's guarantee holds unchanged. **Changed again (2026-11-29):** the Pi now keeps Full shoot's shrunk copies for up to 7 days (§9.4). SPECS §7 and CLAUDE.md privacy rules 1, 3 and 6 are amended for it; Quick pick's guarantee is unchanged.
+2. **DEFAULT ACCEPTED.** **Max photos per shoot.** *Assumed 300.* Is there a real upper bound (e.g. a 600-photo wedding)? **Phase B (2026-11-29):** about 20–300 photos, up to about 40 sets (§9.1).
+3. **DEFAULT ACCEPTED.** **Time budget.** What end-to-end wall-clock time is acceptable for 180 photos? *Assumed ≤ 8 min*, since v1's < 90s target doesn't scale. **Phase B (2026-11-29):** "minutes"; estimated at 4–6 min for Wat Arun (§9.2), measured in B2–B3.
+4. **Picker limits on the target phone.** Does the Android photo picker allow 180 selected at once through `<input type=file multiple>`? Some devices cap a single selection (often around 100). *Assumed: additive selection covers it.* Needs a device test. **Phase B (2026-11-29):** still open; a second pick adds more, and step B2 finds out (§11.2).
+5. **DEFAULT ACCEPTED.** **Profiles in full shoot mode.** Should the user's profile (family/portrait/…) apply, for example blended as `face_sharpness w + (1−w) × profile`? Or is one fixed `SHOOT_WEIGHTS` set enough? *Assumed: fixed SHOOT_WEIGHTS for A–B.* **DECIDED (2026-11-29):** no profiles in shoot mode (§9.11).
 6. **DEFAULT ACCEPTED.** **Forced score spread in the Gemini prompt.** Keep or drop it for within-set scoring? *Decided by the §12.3 ablation.* **DECIDED (2026-11-26):** off in shoot mode. See §6.2.
-7. **DEFAULT ACCEPTED.** **IndexedDB retention.** Is 24h auto-purge the right TTL? Should a session be cleared automatically after the user exports the shortlist?
-8. **DEFAULT ACCEPTED.** **Stars and export.** Should winners be starred by default, or nothing starred until the user acts? Is the shortlist output a filename list (to find originals), shared compressed copies, or shared originals? *Assumed: nothing starred by default, plus a "Star all winners" button. Copy filenames always, share where possible.*
-9. **DEFAULT ACCEPTED.** **EXIF parser.** Use `exifr` lite (a new dependency, about 10 KB) or a hand-written JPEG APP1 reader (no dependency, JPEG-only)? *Leaning towards `exifr`.*
-10. **DEFAULT ACCEPTED.** **uvicorn workers.** Does the Pi's systemd unit run a single worker? In-memory job state needs one. Must verify before Phase B. **No longer needed (2026-11-26):** there is no in-memory job state with one set per request (J9, §9 note).
-11. **tmpfs for job files on the Pi.** Mount the job root on `tmpfs` so a power cut leaves nothing on disk? It depends on Pi RAM. 70 MB peak is small. **DECIDED (2026-10-03):** Check whether `/tmp` is already tmpfs on the Pi (`findmnt /tmp`) before adding a mount.
-12. **DEFAULT ACCEPTED.** **Partial-job semantics.** Is "failed groups shown with retry, other groups delivered" acceptable under the v1 rule "partial results are not acceptable"? *Assumed: yes. Atomicity is per group (one Gemini batch).*
-13. **DEFAULT ACCEPTED.** **Override and star after edits.** When a set with an override or star is split or merged, should they follow the photo (assumed) or reset?
-14. **DEFAULT ACCEPTED.** **Session-expiry warning.** Is it worth adding `GET /session` (reading the `Cf-Access-Jwt-Assertion` `exp` claim for display only) so the app can warn before a long upload? *Assumed: Phase C, only if expiries happen mid-shoot.*
-15. **DEFAULT ACCEPTED.** **Service worker host check.** Confirm whether the offline shell actually works in production (§10.7). If not, fix it separately from v2.
+7. **DEFAULT ACCEPTED.** **IndexedDB retention.** Is 24h auto-purge the right TTL? Should a session be cleared automatically after the user exports the shortlist? **DECIDED (2026-11-29):** one shoot at a time, cleared after 24 h or on "New shoot", not on export (§9.5).
+8. **DEFAULT ACCEPTED.** **Stars and export.** Should winners be starred by default, or nothing starred until the user acts? Is the shortlist output a filename list (to find originals), shared compressed copies, or shared originals? *Assumed: nothing starred by default, plus a "Star all winners" button. Copy filenames always, share where possible.* **DECIDED (2026-11-29):** the shortlist is the dial's cut plus stars (§9.6). The output is a zip of the shortlisted originals in rank order, with Share as a second button (§9.7). Copy filenames is dropped.
+9. **DEFAULT ACCEPTED.** **EXIF parser.** Use `exifr` lite (a new dependency, about 10 KB) or a hand-written JPEG APP1 reader (no dependency, JPEG-only)? *Leaning towards `exifr`.* **DECIDED (v1, 2026-11-27):** the hand-written reader (§5.1).
+10. **DEFAULT ACCEPTED.** **uvicorn workers.** Does the Pi's systemd unit run a single worker? In-memory job state needs one. Must verify before Phase B. **No longer needed (2026-11-26):** there is no in-memory job state with one set per request (J9, §10).
+11. **tmpfs for job files on the Pi.** Mount the job root on `tmpfs` so a power cut leaves nothing on disk? It depends on Pi RAM. 70 MB peak is small. **DECIDED (2026-10-03):** Check whether `/tmp` is already tmpfs on the Pi (`findmnt /tmp`) before adding a mount. **Moot (2026-11-29):** Phase B keeps the shrunk copies on the SD card on purpose (§9.4); only request parsing uses `/tmp`, which is tmpfs.
+12. **DEFAULT ACCEPTED.** **Partial-job semantics.** Is "failed groups shown with retry, other groups delivered" acceptable under the v1 rule "partial results are not acceptable"? *Assumed: yes. Atomicity is per group (one Gemini batch).* **Phase B (2026-11-29):** a failed set holds up the final round until it is retried or explicitly left out (§9.3).
+13. **DEFAULT ACCEPTED.** **Override and star after edits.** When a set with an override or star is split or merged, should they follow the photo (assumed) or reset? **Moot (2026-11-29):** merge and split are out of scope (§9.11).
+14. **DEFAULT ACCEPTED.** **Session-expiry warning.** Is it worth adding `GET /session` (reading the `Cf-Access-Jwt-Assertion` `exp` claim for display only) so the app can warn before a long upload? *Assumed: Phase C, only if expiries happen mid-shoot.* **Phase B (2026-11-29):** expiry is detected and the run resumes after sign-in (§9.8); a warning stays a candidate for later (§11.3).
+15. **DEFAULT ACCEPTED.** **Service worker host check.** Confirm whether the offline shell actually works in production (A.10.7). If not, fix it separately from v2. **Parked (2026-11-29):** §9.12.
 16. **Committing the answer key.** It contains only filenames and set ranges. Commit it under `eval/`, or keep it git-ignored next to the photos? **DECIDED (2026-10-03):** Commit the answer key under `eval/`. Filenames only.
 17. **What counts as a set?** For example, does a change from full-length to headshot at the same spot start a new set? This decides both labelling and how sensitive the threshold for "strong change" (`H_HIGH`/`C_HIGH`) should be. Needs the owner's definition before labelling. **DECIDED (2026-10-03):** A new set is any photo the owner might post alongside the others as its own photo. The same spot with a framing change (e.g. full-length to headshot) counts as a NEW set. Added to the §12.1 labelling rules.
-18. **DEFAULT ACCEPTED.** **Upload resolution for full shoot.** If the §12.4 ablation shows 1.5 MP hides focus misses, options are about 3 MP uploads (roughly 2× bytes) or a phone-side face crop (no reliable browser face detector, so this is hard). *Assumed: 1.5 MP until data says otherwise.*
+18. **DEFAULT ACCEPTED.** **Upload resolution for full shoot.** If the §12.4 ablation shows 1.5 MP hides focus misses, options are about 3 MP uploads (roughly 2× bytes) or a phone-side face crop (no reliable browser face detector, so this is hard). *Assumed: 1.5 MP until data says otherwise.* **Phase B (2026-11-29):** a fixed 1.5 MP for every photo (§9.2).
 19. **Sony sub-second timestamps.** Does the A7 III write `SubSecTimeOriginal`? Does the transfer path (Imaging Edge / card reader / cloud) keep `DateTimeOriginal` intact? Imaging Edge can also be set to transfer 2 MP copies. *Assumed: full-size originals with DateTimeOriginal kept. Check on the reference files.* **DECIDED (2026-10-03):** Partially answered. Reference files on the phone are full-size originals (4000×6000, about 10.4 MB) with capture time intact. `SubSecTimeOriginal` is still unverified. **DECIDED (2026-11-26):** the A7 III writes no `SubSecTimeOriginal` (none of the 187 Wat Arun files has it, nor `SubSecTime` or `SubSecTimeDigitized`). Capture times have 1 s resolution, so frames shot in the same second keep filename order (the `(time, filename)` sort). Every photo is `time_source: "exif"`.
-20. **Gemini model.** Full shoot mode makes about 20 calls per shoot with up to 20 images each. The model is `gemini-3.8-flash` with thinking level "low". The model swap ships separately, before Phase A. Confirm its limits (images per request, RPM) for this usage, and re-measure latency per group on 3.8 Flash in the §12.4 diagnostics.
+20. **Gemini model.** Full shoot mode makes about 35 set calls per shoot with up to 20 images each, plus one final call with up to 60 (§9.3). The model is `gemini-3.8-flash` with thinking level "low". The model swap ships separately, before Phase A. Confirm its limits (images per request, RPM) for this usage, and re-measure latency per group on 3.8 Flash in the §12.4 diagnostics.
+
+---
+
+## Appendix A. Superseded designs
+
+Kept for the record. **Do not build from this appendix.** Each part starts
+with a line or two on why it was replaced; below that, the text is as it stood
+on `main` at `333ddf7`. Headings are numbered A plus the old number, so old
+§9.5 is A.9.5, and section references inside the moved text use the same
+scheme. V2-REVIEW.md cites these sections the same way.
+
+Some references elsewhere in the repo still use the old numbers:
+
+| Reference | In | Now |
+|---|---|---|
+| "§9.5 group object" | `core/shoot.py` | The set response (§10.2) is that object plus a few fields. The old text is A.9.5. |
+| "§10.4" (re-ranking a split on the device) | `scripts/eval_shoot.py`, `eval/README.md` | A.10.4. Splitting is out of scope in Phase B (§9.11); the harness still re-ranks a split from its cache. |
+| "§10.3" (each set's top 3) | LEARNINGS.md, 2026-11-26 | §9.6 |
+| "V2-PLAN §11" (the Phase A gate) | CLAUDE.md, ROADMAP.md | §11.1 |
+
+### A.4 Old §4: End-to-end flow (jobs API)
+
+*Superseded 2026-11-26 by V2-REVIEW J9 (no job system). The Phase B flow is §4 and §9.2.*
+
+```
+PHONE                                                     PI (FastAPI :8007)
+─────                                                     ──────────────────
+1. User picks "Full shoot", selects 180 files
+2. For each file, SEQUENTIALLY:
+     a. read EXIF (DateTimeOriginal + SubSec) from first 128 KB
+     b. decode → canvas ~1.5 MP → JPEG blob (EXIF gone)
+     c. from the same canvas: dHash64 + HSV histogram
+     d. write {blob, time, hash, hist} to IndexedDB, free memory
+3. Sort by capture time (filename tiebreak)
+4. Boundary detection → groups (instant, on-device)
+5. POST /jobs  ───────────────────────────────────────────►  create job, return job_id
+6. Pack whole groups into chunks (≤20 photos / ≤10 MB)
+   POST /jobs/{id}/chunks  (repeat) ─────────────────────►  save chunk to tmp dir, 202
+                                                            enqueue each group:
+                                                              ingest → face scores →
+                                                              Gemini (1 call/group) →
+                                                              merge → rank →
+                                                              DELETE group's files
+7. POST /jobs/{id}/finalize ─────────────────────────────►  no more chunks expected
+8. GET /jobs/{id} every 3s  ◄────────────────────────────  {groups_scored: 7/19, …}
+9. GET /jobs/{id}/results?since=… ◄───────────────────────  newly scored groups
+10. Results screen fills in group by group
+11. DELETE /jobs/{id} on "New shoot" (else TTL reaper)
+```
+
+Boundary detection runs on the phone, not the Pi. Reasons:
+- The phone already has everything it needs: the original EXIF (which the Pi never sees, because canvas compression strips it) and the decoded bitmap (so the fingerprints cost almost nothing).
+- Groups exist **before** upload, so each chunk can hold whole groups. The Pi can then score and delete each group right away, without holding a 180-photo shoot on disk while it waits for the last chunk. This keeps on-Pi dwell time close to v1.
+- Merge and split are local edits on data the phone already holds.
+- The Pi only needs filenames and group membership. Capture times and fingerprints never leave the phone.
+
+A Python reference version of the same algorithm (`core/group.py`) exists for
+the CLI and the evaluation harness (§12). The two implementations are kept in
+sync with a shared golden-fixture test (§7.6), the same way
+`PROFILE_WEIGHTS` is mirrored today.
+
+### A.8.2 Old §8.2: Phone-side session (IndexedDB, database `photorank`, version 1)
+
+*Superseded 2026-11-29: there are no jobs, chunks, merges or splits to track. Phase B's phone storage is §9.5.*
+
+Store `sessions` (key `session_id`). At most **one** session is kept:
+
+```json
+{
+  "session_id": "s_6f1c…",
+  "created_at": 1759480000000,
+  "status": "preparing | uploading | scoring | done | failed",
+  "job_id": "j_9b2e…",
+  "photo_count": 180,
+  "grouping": { "...": "§7.5 shape" },
+  "upload": { "chunks_sent": [0, 1, 2], "groups_uploaded": ["g01", "g02"] },
+  "results": { "g01": { "...": "server group result, §A.9.5" } },
+  "overrides": { "g04": "DSC01061.JPG" },
+  "stars": ["g01", "g04", "g09"],
+  "edits": [ { "op": "split", "group_id": "g07", "before_photo_id": "DSC01110.JPG", "at": 1759480123000 } ]
+}
+```
+
+Store `photos` (key `[session_id, photo_id]`):
+
+```json
+{
+  "session_id": "s_6f1c…",
+  "photo_id": "DSC01007.JPG",
+  "seq": 6,
+  "captured_at_ms": 1759479731340,
+  "time_source": "exif_subsec",
+  "dhash": "c3e1f0f8783c1e0f",
+  "hist": "<Uint8Array(128)>",
+  "orig": { "size": 10485123, "lastModified": 1759479900000 },
+  "blob": "<Blob image/jpeg ~400 KB, EXIF-free>",
+  "compressed": true
+}
+```
+
+**Privacy bounds for IndexedDB (relaxing the v1 "no durable persistence" client rule, as the requirements allow):**
+- Only **compressed, EXIF-free** blobs plus the minimal metadata above. No GPS, no other EXIF.
+- One session at a time. Starting a new shoot deletes the old one first.
+- Cleared on "New shoot" and on successful "Done" (Q7).
+- **Auto-purge on app load** if `created_at` is older than `SESSION_TTL` (proposed 24h, matching the Access session). Q7.
+- Never sent anywhere except the job upload. Never read by the service worker.
+- SPECS §A.9.7 and CLAUDE.md "Privacy on the client" get updated to describe this exception when Phase B ships.
+
+v1's `sessionStorage` result persistence is unchanged.
+
+### A.8.3 Old §8.3: Pi-side job state (in memory only)
+
+*Superseded 2026-11-26 by J9: no job system, so no job state. The Pi now keeps only the shrunk copies (§9.4).*
+
+```python
+Job:
+  job_id: str            # uuid4 hex, unguessable
+  created_at, last_activity: float
+  status: "receiving" | "scoring" | "done" | "failed" | "expired"
+  expected_groups: int | None    # from create, confirmed at finalize
+  finalized: bool
+  chunks_seen: set[int]          # idempotency
+  groups: dict[group_id, GroupState]
+
+GroupState:
+  status: "queued" | "scoring" | "scored" | "failed"
+  photo_count: int
+  tmp_dir: Path | None           # None once deleted
+  result: dict | None            # §A.9.5 group object (scores only, no pixels)
+  error: {code, message} | None
+  scored_seq: int                # monotonically increasing; drives ?since=
+```
+
+### A.9 Old §9: API changes (async jobs API)
+
+*Superseded 2026-11-26 by J9: one set per synchronous request, no job system (§10). Its privacy model, photos on the Pi only until their set is scored, is superseded too: since 2026-11-29 the Pi keeps shrunk copies for 7 days (§9.4).*
+
+> **DECIDED (2026-11-26), V2-REVIEW J9: one set per synchronous request.**
+> Phase B builds a stateless endpoint (one set in, the §A.9.5 group object out)
+> instead of the jobs API described below. One Gemini call per set took
+> **13.3 s for 13 photos**, the largest Wat Arun set, on `gemini-3.8-flash`
+> (thinking `low`). Across all 199 calls in the evaluation the slowest was 16 s
+> and the 95th percentile 12 s, far inside Cloudflare's 100 s limit. This
+> section stays as written until Phase B rewrites it.
+>
+> This removes:
+> - §A.9.1 create, §A.9.2 chunks (packing, `chunk_index`, 413 and 503), §A.9.3 finalize, §A.9.4 polling, §A.9.5 incremental results (`seq` / `since`) and §A.9.6 `DELETE`.
+> - §A.9.7's one-group re-score job. A merged set is simply sent again.
+> - §A.9.8's per-job state, TTL reaper and job-directory startup sweep, and the Pi-side job state in §A.8.3. Photos are on the Pi only for the length of one request, as in v1.
+> - §A.9.9's job timing. Re-estimate it as prepare + upload + about (sets ÷ 4) × 10 s.
+> - Open questions **Q1** (the SPECS §7.3 amendment for per-job state is no longer needed; v1's guarantee holds) and **Q10** (no in-memory job state, so nothing requires a single uvicorn worker).
+> - Review findings J2, J3, J4, J6, J8 and J10, and the `DELETE` half of J7.
+>
+> Still needed: a timeout on each Gemini call (J1, now per request), J5's swap
+> exposure (now the same as v1's), and J7's "score the phone's upload in place,
+> without a second ingest copy". The phone runs up to four set requests at a
+> time and must stay in the foreground while sets are scoring; a request in
+> flight when the tab is backgrounded fails and is sent again. IndexedDB resume
+> (§A.8.2) and Access-expiry detection (§A.10.6) are unchanged.
+
+v1 endpoints (`POST /rank`, `GET /health`) are **unchanged**. New endpoints
+live under `/jobs`. They are all on `photorank.job-joseph.com`, so Cloudflare
+Access covers them with no code, and the existing service worker already
+bypasses this host and all non-GET requests.
+
+#### A.9.1 `POST /jobs`: create
+
+```json
+// request (application/json)
+{ "mode": "shoot", "expected_photos": 180, "expected_groups": 19, "client_version": "2.0.0" }
+
+// 201
+{
+  "job_id": "j_9b2e…",
+  "limits": { "max_photos_per_chunk": 20, "max_chunk_bytes": 10485760, "max_group_photos": 20 },
+  "poll_interval_s": 3,
+  "expires_after_idle_s": 1800
+}
+```
+
+Errors: 422 (bad mode/counts), 429 (too many active jobs, proposed cap 2,
+with `Retry-After`).
+
+#### A.9.2 `POST /jobs/{job_id}/chunks`: upload whole groups
+
+`multipart/form-data`:
+
+| Field | Notes |
+|---|---|
+| `files` | Compressed JPEGs. Filename = `photo_id`. |
+| `manifest` | JSON string: `{"chunk_index": 3, "groups": [{"group_id": "g07", "photo_ids": ["DSC01101.JPG", "…"]}]}` |
+
+Rules:
+- Every file must be listed in exactly one group in the manifest, and the reverse. Otherwise the whole chunk gets a 422 and nothing is kept.
+- A group must arrive whole in one chunk. One group is ≤ `MAX_GROUP` (20), so it always fits.
+- **Idempotent:** a repeated `chunk_index`, or a `group_id` that is already queued or scored, returns `200 {"duplicate": true}`. The files are discarded immediately. This makes retry-after-timeout safe.
+- Response `202 {"accepted_groups": ["g07", "g08"], "queued_groups": 5}`. It returns as soon as files are on disk, typically in a few seconds.
+
+Errors: 404 (unknown/expired job), 409 (job finalized), 413 (chunk too big),
+422 (manifest mismatch, >20 photos in a group, bad format), 503 (queue full,
+with `Retry-After`; optional backpressure to bound on-disk dwell).
+
+#### A.9.3 `POST /jobs/{job_id}/finalize`
+
+`{"total_groups": 19}` → `202`. After this the job reaches `done` once every
+group is `scored` or `failed`. A mismatch with groups received gives a 422.
+
+#### A.9.4 `GET /jobs/{job_id}`: poll (small, cheap)
+
+```json
+{
+  "job_id": "j_9b2e…",
+  "status": "scoring",
+  "groups_total": 19,
+  "groups_received": 19,
+  "groups_scored": 7,
+  "groups_failed": 0,
+  "latest_seq": 7,
+  "updated_at": 1759480321
+}
+```
+
+#### A.9.5 `GET /jobs/{job_id}/results?since=<seq>`: incremental fetch
+
+```json
+{
+  "job_id": "j_9b2e…",
+  "status": "scoring",
+  "mode": "shoot",
+  "weights": { "face_sharpness": 0.30, "expression": 0.30, "...": "..." },
+  "latest_seq": 9,
+  "groups": [
+    {
+      "group_id": "g08",
+      "seq": 8,
+      "status": "scored",
+      "photo_count": 11,
+      "face_detected_count": 10,
+      "winner_photo_id": "DSC01118.JPG",
+      "ranked": [ /* §8.1 per-photo objects, sorted by final_rank */ ]
+    },
+    {
+      "group_id": "g09",
+      "seq": 9,
+      "status": "failed",
+      "error": { "code": "gemini_failed", "message": "Scoring engine didn't respond for this set." }
+    }
+  ]
+}
+```
+
+Results are held only until the job is deleted or expires.
+
+#### A.9.6 `DELETE /jobs/{job_id}`
+
+Removes tmp files (if any remain) and results immediately. Returns `204`.
+Called on "New shoot" and "Cancel".
+
+#### A.9.7 Re-scoring after a merge
+
+There is no special endpoint. The client creates a **new one-group job** from
+IndexedDB blobs and goes through the same create/chunk/finalize/poll path.
+This keeps the server surface small.
+
+#### A.9.8 Server lifecycle and privacy guarantees
+
+- Each chunk is written to `/tmp/photorank_job_{job_id}/{group_id}/`. Each group's directory is deleted in a `try/finally` straight after that group is scored or fails. **Photos live on the Pi only from chunk receipt to group completion** (typically under a minute), not for the whole job.
+- **TTL reaper:** every 60s, jobs idle for more than 30 min are deleted (files and results).
+- **Startup sweep:** on process start, delete every `/tmp/photorank_job_*` and `/tmp/photorank_*`. `try/finally` doesn't run on power loss or a SIGKILL. The sweep closes that gap. Optional: mount the job root on `tmpfs` (Q11).
+- **Rule change to flag:** SPECS §7.3 says nothing persists between requests. Full shoot mode needs job state, which is **scores in memory** across requests for the job's lifetime, plus photos across the gap between chunk upload and group scoring. This is the minimum an async job model requires. It needs explicit sign-off (Q1).
+- Logging: job_id, counts, group sizes, timings, status codes. **Never** filenames or manifests.
+- **Single uvicorn worker required.** Job state is in-process memory. Multiple workers would route polls to a process that doesn't know the job. Verify the systemd unit (Q10). A Pi restart loses all jobs. The client sees a 404 and re-uploads the groups it has no result for from IndexedDB, with no user action needed.
+
+#### A.9.9 Expected timing (180 photos, about 19 groups)
+
+| Step | Estimate | Notes |
+|---|---|---|
+| Phone EXIF + compression + fingerprints | 1.5–3 min | Sequential. Needs measuring on the target phone (§12.6). |
+| Upload about 70 MB | 1–2 min on good 4G/Wi-Fi | Starts after grouping. Pi scoring overlaps with it, because each chunk is scored as soon as it lands. |
+| Face scoring on Pi | ~0.2–0.4 s/photo | Overlaps with Gemini. |
+| Gemini, 19 calls, concurrency 4 | ~5 rounds × 35–45 s ≈ 3–4 min | One call per group. Call latency for groups of up to 20 images is unmeasured. |
+| **Total wall clock** | **~5–8 min** | Target to confirm in Q3. |
+
+No single HTTP request comes near 100s.
+
+### A.10 Old §10: Frontend
+
+*Superseded 2026-11-29 by Phase B's flow and review screen (§9.2, §9.6). Merge, split and the copy-filenames export are out of scope (§9.11); Access-expiry detection carries over (§9.8).*
+
+#### A.10.1 Upload screen
+
+- Segmented control at the top: **Quick pick** (v1, 2–20) | **Full shoot** (2–300). Quick pick is the default and v1's UI is untouched under it.
+- Full shoot hides the profile selector (Q5) and shows "For an ordered shoot from one session. We'll split it into sets and pick the best of each."
+- If a resumable session exists in IndexedDB, show: "Resume your shoot from earlier (180 photos, 12/19 sets scored)" with **Resume** / **Discard**.
+
+#### A.10.2 Progress screen
+
+Three real stages, unlike v1's cosmetic progress:
+1. **Preparing**: `n / N` compressed (local, exact).
+2. **Grouping**: instant. Shows "Found 19 sets".
+3. **Uploading and scoring**: two bars from real data. Uploaded groups out of total (client), and scored groups out of total (from `GET /jobs/{id}`).
+
+As soon as the first group is scored, the user can open the results list while
+the rest continues.
+
+#### A.10.3 Results: set list
+
+> **DECIDED (2026-11-26): show each set's top 3 for the user to choose from,
+> not one winner.** On Wat Arun (oracle grouping, spread off, combined weights)
+> the owner's pick is the model's #1 in 46% of sets but in its top 3 in 81%.
+> The user's choice becomes the set's pick, as an override does today
+> (§A.10.4). The rows below still describe a single winner until Phase B
+> rewrites them.
+
+- Header: "180 photos · 19 sets · 4 starred". **Shortlist** button. A warning chip if capture times were missing.
+- One row per set, in shooting order:
+  - Winner thumbnail (from the IndexedDB blob), set number, time range ("17:02–17:04"), photo count.
+  - Winner's `final_score` and **AI note in quotes** (transparency: reasoning visible without tapping).
+  - Small reason chip for the boundary before it ("new set: 2 min gap" / "scene changed"), so a wrong split can be spotted and understood.
+  - ★ star toggle.
+  - An "Your pick" badge if overridden. A "Re-scoring…" or "Couldn't score: Retry" state where relevant.
+- Bulk action: "Star all winners" (Q8).
+
+#### A.10.4 Results: set detail (tap a set)
+
+- All photos in the set, in rank order. Each expands to the full breakdown using the existing `RankCard` / `AxisBar` / `buildBreakdown()`. The face axes are already supported.
+- **"Make this the pick"** on any photo stores `overrides[group_id] = photo_id` (client only). The AI's #1 stays visible as "AI pick" for comparison. Overrides are never sent to the server.
+- **Merge with previous set** (button at the top of the set):
+  - The two sets were scored in different Gemini calls, so their scores aren't directly comparable (LEARNINGS: relative scoring within a batch).
+  - Show a provisional combined ranking right away, labelled "Approximate: re-scoring together…", and send a one-group re-score job (§A.9.7). Replace the provisional ranking when the job finishes.
+  - Offline: keep the provisional ranking, labelled, with "Re-score when online".
+- **Split here** (on a photo: "start a new set from this photo", in shooting order):
+  - Both halves are subsets of one Gemini call, so the scores stay comparable. Re-rank each half **on the device** (renumber `final_rank`, keep `final_score`; tiebreak by original `relative_rank`) with **no network call**.
+  - Overrides or stars on a split or merged group carry to whichever new group contains the overridden photo (Q13).
+- Edits are appended to `session.edits` and persisted, so they survive a tab kill.
+
+#### A.10.5 Shortlist
+
+- A grid of starred sets' picks (the override if present, else the AI winner) with filenames.
+- Export options (Q8):
+  - **Copy filenames** (`DSC01007, DSC01061, …`) to find the full-resolution originals in the camera roll or Lightroom. Always available.
+  - **Share** the picks through the Web Share API. Originals are used while the `File` handles are still in memory. After a resume, only the compressed 1.5 MP copies are available, and the UI says so.
+
+#### A.10.6 Cloudflare Access expiry
+
+- **Detection:** every `/jobs` call uses `fetch(..., { redirect: "manual" })`. An expired session shows up as one of:
+  - `response.type === "opaqueredirect"`, because Access 302s to the login host. With the default `redirect: "follow"`, this surfaces as a CORS **network error** that is indistinguishable from being offline.
+  - a 401 or 403
+  - a 200 with a `text/html` content type on an endpoint that should return JSON
+
+  All three map to a new `RankError` kind: `"auth"`.
+- **UX:** a non-destructive banner or screen: "Your sign-in has expired. Sign in again to keep going. Your photos and progress are saved on this phone." The **Sign in again** button does `window.location.assign("/")`. This is a top-level navigation, so Access shows its OTP page and returns to the app. On load, the app finds the IndexedDB session and resumes polling. If the job expired meanwhile, it re-uploads the groups that have no result yet.
+- **Pre-flight:** before starting a full-shoot upload, call `GET /health` with the same detection, so an already-expired session is caught before the user waits through compression and upload.
+- v1 `POST /rank` gets the same detection (it's a shared helper). This is a small, contained improvement to v1 error handling. The v1 flow is otherwise unchanged.
+- Phase C candidate: warn when the session is close to expiry (Q14).
+
+#### A.10.7 Service worker
+
+- Already bypasses every non-GET request and the `job-joseph.com` host, so `/jobs/*` is never cached. Add an explicit `/jobs` guard and a comment anyway, as belt and braces.
+- The SW never touches IndexedDB.
+- **Found in passing:** because the PWA itself is served from `photorank.job-joseph.com`, the host check `url.hostname.endsWith("job-joseph.com")` matches **every** same-origin request. That includes navigations, which would mean the offline-shell branches never run in production. Worth verifying, since resume-after-kill benefits from the shell opening offline (Q15). Not changed by this doc.
+
+### A.11 Old §11: Phase B and Phase C
+
+*Superseded 2026-11-29: Phase B and Phase C are merged into one Phase B, built in steps B0–B6 (§11.2). Phase A's record stays in §11.1.*
+
+#### Old Phase B: Async jobs API and the full shoot PWA flow (read-only sets)
+
+**Goal:** the full flow on a real phone for 180 photos, with no boundary editing yet.
+
+In scope:
+- `api/jobs.py` (router mounted in `api/main.py`): §A.9.1–9.6, in-memory job store, worker pool, per-group deletion, TTL reaper, startup sweep.
+- Frontend: mode toggle, EXIF reader, sequential compression plus fingerprints, `lib/group.js` (passing the golden fixture), IndexedDB session store, chunked upload with retry and idempotency, polling, incremental results.
+- Results: set list, set detail with breakdowns, **override pick**, **stars**, shortlist with copy-filenames export.
+- Access expiry detection and the sign-in-again flow (§A.10.6). Resume after a tab kill.
+- SPECS, CLAUDE.md, and ROADMAP updated (new mode, API, IndexedDB privacy exception).
+
+Out of scope: merge, split, re-score.
+
+**Gate:**
+- 180-photo Wat Arun run end to end on the target phone with no browser crash.
+- Total wall-clock time within the Q3 target.
+- Filesystem check on the Pi: group directories gone after scoring, nothing left after `DELETE` or TTL.
+- Killing the tab during upload and during scoring both resume correctly.
+- An expired Access session shows the sign-in message (not "offline"), and the flow resumes after sign-in.
+- The service worker is confirmed not to cache `/jobs`.
+
+*Shippable as:* full shoot mode with auto-grouping. Wrong boundaries can't be fixed yet, but override and star already give a usable shortlist.
+
+#### Old Phase C: Boundary correction and refinement
+
+In scope:
+- Merge-with-previous (provisional ranking plus re-score job), split-here (on-device re-rank), edit persistence, and carrying overrides and stars over.
+- Retry for failed groups from IndexedDB.
+- Based on Phase A/B evaluation: eye-region sharpness, adaptive time term, face-based blur gate, session-expiry warning.
+- Share-originals export.
+
+**Gate:** a non-technical user fixes a deliberately wrong boundary (one merge, one split) without help. Re-scored merges replace provisional rankings. No regressions in Phase B gate items.
