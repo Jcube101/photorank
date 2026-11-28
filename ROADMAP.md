@@ -210,14 +210,19 @@ defaults, forced spread off, 3 Gemini runs:
 Also decided 2026-11-26: one set per synchronous request instead of a jobs API
 (V2-REVIEW J9), and results show each set's top 3 for the user to choose from.
 
-### Phase B — Full shoot flow on the phone (read-only sets) — NEXT
+### Phase B — Full shoot: a ranked shortlist on the phone — IN PROGRESS
 
-See `docs/V2-PLAN.md` §11. §9 (API) is to be rewritten for the per-set
-request first.
+Specified 2026-11-29: `docs/V2-PLAN.md` §9 (design), §10 (API), §11.2 (steps
+and gates). The old Phase B and C are merged into this one; merge and split
+are out of scope. Each step is one PR with a gate checked on the phone.
 
-### Phase C — Boundary correction and refinement
-
-See `docs/V2-PLAN.md` §11.
+- [x] **B0** Top-10 labeller: `label_shoot.py --key`, Top 10 mode, `top10` in the answer key. *Built 2026-11-29; gate: the owner's Wat Arun top 10, committed.*
+- [ ] **B1** Pi storage of shrunk copies (7 days), the set endpoint, the sweep timer
+- [ ] **B2** Phone: prepare, group, upload loop (resume, Access expiry, no reload mid-run)
+- [ ] **B3** Final round and the small-shoot path
+- [ ] **B4** Review screen and dial
+- [ ] **B5** Output: shortlisted originals, zip, share
+- [ ] **B6** Evaluation: shortlist metrics on Wat Arun (no pass bar until measured)
 
 ---
 

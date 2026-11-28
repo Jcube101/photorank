@@ -11,6 +11,7 @@ filenames only, never image data. The photos themselves stay in git-ignored
   "shoot": "wat_arun_2026",
   "camera": "Sony A7 III, 85mm f/1.4",
   "photo_count": 180,
+  "top10": ["DSC01007", "DSC01016", "…"],
   "sets": [
     { "set": 1, "first": "DSC01001", "last": "DSC01012", "pick": "DSC01007" },
     { "set": 2, "first": "DSC01013", "last": "DSC01020", "pick": "DSC01016",
@@ -28,6 +29,7 @@ filenames only, never image data. The photos themselves stay in git-ignored
 | `sets[].first`, `sets[].last` | yes | First and last photo of the set, as filenames without the extension. |
 | `sets[].pick` | yes | The one frame you would post. Must be inside the set. |
 | `sets[].acceptable` | no | Near-ties you would also accept. Only feeds the separate "lenient top-1" metric. |
+| `top10` | no | The 10 photos you would post from the whole shoot, as filenames without the extension: all different, from any sets, in any order. A shoot of fewer than 10 photos lists every photo. Feeds the shortlist metrics (`docs/V2-PLAN.md` §9.9). |
 
 ## Labelling rules
 
@@ -37,7 +39,9 @@ filenames only, never image data. The photos themselves stay in git-ignored
 - A new set is any photo you might post alongside the others as its own
   photo. The same spot with a framing change (full-length to headshot) is a
   **new** set.
-- A set may be a single photo (`first` equals `last`).
+- A set may be a single photo (`first` equals `last`). Its pick is that photo.
+- `top10`, if present, names exactly 10 photos (every photo of a smaller
+  shoot). Leave it out rather than list fewer.
 
 "Shooting order" is capture time when every photo has an EXIF time, otherwise
 filename order. The report states which was used.
@@ -62,12 +66,17 @@ to your laptop. If it isn't, add 8765 in the Ports panel.
 - Tap a photo to make it the set's pick. **✂ Split** starts a new set at a
   photo. **Merge with previous** joins a set to the one above it. **⤢** opens a
   large view (← → move, P pick, S split, Esc close). Undo is Ctrl+Z.
+- **★ Top 10** (the switch under the title) changes what a tap does: it adds
+  the photo to the 10 you would post from the whole shoot, and a second tap
+  takes it out. T does the same in the large view. The header counts them
+  ("top 10: 7 of 10"). Export needs all 10 or none.
+- A one-photo set is its own pick, so an all-unique shoot needs only its top 10.
 - No AI scores or rankings are on the page, so they can't bias the picks.
 - The header counts your corrections to the proposal: merges plus splits,
   the same "corrections needed" the evaluation reports.
 - Progress is kept in the browser's localStorage, so a reload loses nothing.
 - **Export** checks that the sets are contiguous, that they cover every photo,
-  and that each set has one pick. It then downloads `answer_key.json`. Put it
+  that each set has one pick, and that the top 10 is complete or empty. It then downloads `answer_key.json`. Put it
   at `eval/<shoot>/answer_key.json`: drag it into VS Code's Explorer, or use
   Copy JSON.
 
@@ -80,6 +89,26 @@ is git-ignored. Delete `output/labeller/` when the key is done.
 
 The labeller can't mark `acceptable` near-ties. Add them by hand if you want
 the lenient metric.
+
+### Starting from an existing key
+
+To add a top 10 to a shoot that is already labelled (or fix a key), start the
+page from the key instead of the engine's proposal:
+
+```bash
+PYTHONPATH=. ./venv/bin/python scripts/label_shoot.py \
+  --input input/wat_arun --key eval/wat_arun/answer_key.json --out output/labeller/
+```
+
+The page opens with the key's sets, picks and top 10 filled in, in Top 10
+mode. The shoot name and camera come from the key unless `--shoot` or
+`--camera` say otherwise. A key that doesn't fit the photos is refused with
+every problem listed. Exporting an unchanged key gives the same key back, with
+any `acceptable` near-ties kept for the sets you didn't change. The header's
+corrections still count against the engine's proposal. Progress on a key is
+saved apart from progress on the proposal, and **Reset** goes back to the key.
+Label the top 10 before you see any final ranking from the app
+(`docs/V2-PLAN.md` §9.9).
 
 ## Running
 

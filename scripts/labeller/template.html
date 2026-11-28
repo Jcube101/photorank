@@ -19,8 +19,13 @@
       <button type="button" id="export" class="primary">Export</button>
     </div>
   </div>
+  <div class="seg" role="group" aria-label="What tapping a photo does">
+    <button type="button" id="mode-sets" aria-pressed="true">Sets and picks</button>
+    <button type="button" id="mode-top" aria-pressed="false">★ Top 10</button>
+  </div>
   <div class="bar-meta">
     <span id="stats"></span>
+    <span id="top-count"></span>
     <span id="corrections" class="muted"></span>
     <span id="saved" class="muted"></span>
   </div>
@@ -30,12 +35,13 @@
   <details class="help" id="help" open>
     <summary>How to label</summary>
     <ul>
-      <li><b>Tap a photo</b> to make it its set's pick: the one frame you would post. One pick per set.</li>
+      <li><b>Tap a photo</b> to make it its set's pick: the one frame you would post. One pick per set. A one-photo set is its own pick.</li>
+      <li><b>★ Top 10</b> (the switch above): now tapping a photo adds it to the 10 you would post from the whole shoot, and tapping again takes it out. They can come from any sets, in any order. The key needs all 10, or none.</li>
       <li><b>✂ Split</b> starts a new set at that photo. <b>Merge with previous</b> joins a set to the one above it.</li>
       <li>A new set is any photo you might post alongside the others as its own photo. The same spot with a framing change (full-length to headshot) is a new set.</li>
-      <li><b>⤢</b> opens a larger view: ← → to move, P to pick, S to split, Esc to close. On a phone, swipe.</li>
+      <li><b>⤢</b> opens a larger view: ← → to move, P to pick, T for top 10, S to split, Esc to close. On a phone, swipe.</li>
       <li>The chip on each set is why the engine proposed a boundary there. No AI scores or rankings are shown.</li>
-      <li>Progress is saved in this browser. <b>Export</b> checks every set has one pick, then downloads <code>answer_key.json</code>.</li>
+      <li>Progress is saved in this browser. <b>Export</b> checks every set has one pick and the top 10 is complete or empty, then downloads <code>answer_key.json</code>.</li>
     </ul>
   </details>
   <div id="notice" class="panel" hidden></div>
@@ -69,6 +75,7 @@
   </div>
   <div class="viewer-bottom">
     <button type="button" id="viewer-split">✂ Split before</button>
+    <button type="button" id="viewer-top">☆ Top 10</button>
     <button type="button" id="viewer-pick" class="primary">Make pick</button>
   </div>
 </div>

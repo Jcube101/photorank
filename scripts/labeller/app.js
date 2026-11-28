@@ -3,6 +3,9 @@
  * only draws state and turns taps into core calls.
  *
  * Shows no AI scores or rankings: the page data has none.
+ *
+ * Two modes decide what tapping a photo does: "sets" makes it its set's
+ * pick; "top" adds it to (or takes it out of) the top 10 for the whole shoot.
  */
 (function () {
   "use strict";
@@ -10,21 +13,29 @@
   const C = window.LabelCore;
   const DATA = JSON.parse(document.getElementById("labeller-data").textContent);
   const IDS = DATA.photos.map((p) => p.id);
-  const META = { shoot: DATA.shoot, camera: DATA.camera };
+  const START = DATA.start;    // the loaded key's state, or null: start from the proposal
+  const META = { shoot: DATA.shoot, camera: DATA.camera, acceptable: START ? START.acceptable : {} };
   const PROPOSAL_STARTS = DATA.proposal.slice(1).map((b) => b.start);
   const PROPOSED = new Map(DATA.proposal.map((b) => [b.start, b]));
-  const STORE_KEY = "photorank-labeller:" + DATA.shoot + ":" + DATA.photo_hash;
+  // Progress started from a key is kept apart from progress on the proposal.
+  const STORE_KEY = "photorank-labeller:" + DATA.shoot + ":" + DATA.photo_hash +
+    (START ? ":key:" + DATA.start_hash : "");
+  const MODE_KEY = STORE_KEY + ":mode";
+  const TOP_NEED = C.topSize(IDS);
   const HISTORY_MAX = 100;
 
   const $ = (sel) => document.querySelector(sel);
 
-  let state = proposal();
+  let state = initial();
   let history = [];
   let showProblems = false;
   let viewing = null;          // photo index open in the viewer, or null
+  let mode = START ? "top" : "sets";
 
-  function proposal() {
-    return { starts: PROPOSAL_STARTS.slice(), picks: [] };
+  /** Where labelling starts, and what Reset goes back to: the loaded key, else the proposal. */
+  function initial() {
+    if (START) return C.normalize(START, IDS);
+    return { starts: PROPOSAL_STARTS.slice(), picks: [], top10: [] };
   }
 
   function el(tag, className, text) {
@@ -57,23 +68,26 @@
 
   // ------------------------------------------------------------------ storage
 
+  /** Restore saved progress. Returns true if there was some. */
   function load() {
     let raw = null;
     try {
       raw = localStorage.getItem(STORE_KEY);
     } catch (e) {
-      return;
+      return false;
     }
-    if (!raw) return;
+    if (!raw) return false;
     try {
       const saved = JSON.parse(raw);
       state = C.normalize(saved, IDS);
-      if (saved.proposal_hash !== DATA.proposal_hash) {
+      if (!START && saved.proposal_hash !== DATA.proposal_hash) {
         notice("The proposed sets changed since you started. Your picks and edits are kept; Reset starts again from the new proposal.");
       }
     } catch (e) {
-      notice("Saved progress could not be read, so this starts from the proposal.");
+      notice(`Saved progress could not be read, so this starts from ${START ? "the key you loaded" : "the proposal"}.`);
+      return false;
     }
+    return true;
   }
 
   function save() {
@@ -82,6 +96,7 @@
       localStorage.setItem(STORE_KEY, JSON.stringify({
         starts: state.starts,
         picks: state.picks,
+        top10: state.top10,
         proposal_hash: DATA.proposal_hash,
         saved_at: Date.now(),
       }));
@@ -112,8 +127,35 @@
   }
 
   function reset() {
-    if (!confirm("Discard your picks and edits and go back to the proposed sets? Undo can still bring them back.")) return;
-    apply(proposal());
+    const to = START ? "the key you loaded" : "the proposed sets";
+    if (!confirm(`Discard your picks, top 10 and edits and go back to ${to}? Undo can still bring them back.`)) return;
+    apply(initial());
+  }
+
+  // --------------------------------------------------------------------- mode
+
+  function setMode(next) {
+    mode = next;
+    try {
+      localStorage.setItem(MODE_KEY, mode);
+    } catch (e) { /* a convenience only */ }
+    render();
+  }
+
+  /** Tap on a photo: pick it, or add it to / take it out of the top 10. */
+  function tap(id) {
+    if (mode === "top") toggleTop(id);
+    else apply(C.choosePick(state, IDS, id));
+  }
+
+  function toggleTop(id) {
+    const next = C.toggleTop(state, IDS, id);
+    if (next === state) {
+      notice(`Your top 10 already has ${TOP_NEED}. Tap a starred photo to take it out first.`);
+      return;
+    }
+    hideNotice();
+    apply(next);
   }
 
   // -------------------------------------------------------------------- tiles
@@ -130,7 +172,7 @@
     img.decoding = "async";
     img.width = p.w;
     img.height = p.h;
-    shot.append(img, el("span", "badge", "Pick"));
+    shot.append(img, el("span", "badge", "Pick"), el("span", "star", "★"));
 
     const cap = el("figcaption");
     cap.append(el("span", "name", p.stem));
@@ -143,7 +185,7 @@
     actions.append(split, view);
     fig.append(shot, cap, actions);
 
-    shot.addEventListener("click", () => apply(C.choosePick(state, IDS, p.id)));
+    shot.addEventListener("click", () => tap(p.id));
     split.addEventListener("click", () => apply(C.split(state, IDS, p.id)));
     view.addEventListener("click", () => openViewer(IDS.indexOf(p.id)));
     return fig;
@@ -168,7 +210,8 @@
 
   function render() {
     const sets = C.setsOf(IDS, state.starts);
-    const picks = new Set(state.picks);
+    const picks = new Set(C.effectivePicks(IDS, state));
+    const top = new Set(state.top10);
     const proposed = new Set(PROPOSAL_STARTS);
     const result = C.buildKey(META, IDS, state);
     const flagged = new Set(showProblems ? result.problems.map((p) => p.set) : []);
@@ -203,7 +246,15 @@
       const grid = el("div", "grid");
       ids.forEach((id, k) => {
         const tile = tiles.get(id);
+        const stemName = DATA.photos[set.start + k].stem;
         tile.classList.toggle("picked", picks.has(id));
+        tile.classList.toggle("top", top.has(id));
+        const shot = tile.querySelector(".shot");
+        const label = mode === "top"
+          ? (top.has(id) ? `Take ${stemName} out of your top 10` : `Add ${stemName} to your top 10`)
+          : `Make ${stemName} the pick`;
+        shot.setAttribute("aria-label", label);
+        shot.title = label;
         tile.classList.toggle("first", k === 0);
         tile.classList.toggle("was-start", k > 0 && proposed.has(id));
         grid.append(tile);
@@ -220,6 +271,11 @@
       ? `${plural(fix.total, "correction")}: ${plural(fix.merges, "merge")}, ${plural(fix.splits, "split")}`
       : "no corrections yet";
     $("#corrections").title = "Edits to the engine's proposed sets. A removed boundary is a merge, an added one a split.";
+    $("#top-count").textContent = `top 10: ${state.top10.length} of ${TOP_NEED}`;
+    $("#top-count").classList.toggle("warn-text", state.top10.length > 0 && state.top10.length < TOP_NEED);
+    document.body.classList.toggle("mode-top", mode === "top");
+    $("#mode-sets").setAttribute("aria-pressed", String(mode === "sets"));
+    $("#mode-top").setAttribute("aria-pressed", String(mode === "top"));
     $("#undo").disabled = history.length === 0;
     $("#next").disabled = picked === sets.length;
     renderProblems(result.problems);
@@ -236,7 +292,7 @@
     box.replaceChildren();
     if (!problems.length) {
       box.className = "panel ok";
-      box.append(el("p", undefined, "Every set has one pick. Export again to download the key."));
+      box.append(el("p", undefined, "Every set has one pick, and the top 10 is complete or empty. Export again to download the key."));
       return;
     }
     box.className = "panel bad";
@@ -269,10 +325,16 @@
     target.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  /** Show a message above the sets. Messages stack until hidden; a repeat isn't added twice. */
   function notice(text) {
     const box = $("#notice");
+    if (box.hidden) box.replaceChildren();
     box.hidden = false;
-    box.textContent = text;
+    if (![...box.children].some((p) => p.textContent === text)) box.append(el("p", undefined, text));
+  }
+
+  function hideNotice() {
+    $("#notice").hidden = true;
   }
 
   // ------------------------------------------------------------------- export
@@ -304,7 +366,8 @@
     const box = $("#exported");
     box.hidden = false;
     $("#exported-summary").textContent =
-      `answer_key.json downloaded: ${result.key.sets.length} sets, ${IDS.length} photos.`;
+      `answer_key.json downloaded: ${result.key.sets.length} sets, ${IDS.length} photos, ` +
+      (result.key.top10 ? `top 10 included.` : `no top 10.`);
     $("#exported-json").value = text;
     box.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -369,10 +432,15 @@
     if (p.gap_s !== null) parts.push(fmtGap(p.gap_s) + " since previous");
     $("#viewer-caption").textContent = parts.join(" · ");
 
-    const isPick = state.picks.includes(p.id);
+    const isPick = C.effectivePicks(IDS, state).includes(p.id);
     const pick = $("#viewer-pick");
     pick.textContent = isPick ? "✓ Pick" : "Make pick";
     pick.classList.toggle("on", isPick);
+    const inTop = state.top10.includes(p.id);
+    const topBtn = $("#viewer-top");
+    topBtn.textContent = inTop ? "★ In top 10" : "☆ Top 10";
+    topBtn.classList.toggle("on", inTop);
+    topBtn.disabled = !inTop && state.top10.length >= TOP_NEED;
     $("#viewer-split").disabled = viewing === set.start;
     $("#viewer-prev").disabled = viewing === 0;
     $("#viewer-next").disabled = viewing === IDS.length - 1;
@@ -404,6 +472,9 @@
   $("#viewer-next").addEventListener("click", () => step(1));
   $("#viewer-pick").addEventListener("click", () => apply(C.choosePick(state, IDS, IDS[viewing])));
   $("#viewer-split").addEventListener("click", () => apply(C.split(state, IDS, IDS[viewing])));
+  $("#viewer-top").addEventListener("click", () => toggleTop(IDS[viewing]));
+  $("#mode-sets").addEventListener("click", () => setMode("sets"));
+  $("#mode-top").addEventListener("click", () => setMode("top"));
   $("#undo").addEventListener("click", undo);
   $("#next").addEventListener("click", nextUnpicked);
   $("#export").addEventListener("click", exportKey);
@@ -424,6 +495,7 @@
     else if (e.key === "ArrowRight") step(1);
     else if (e.key.toLowerCase() === "p") apply(C.choosePick(state, IDS, IDS[viewing]));
     else if (e.key.toLowerCase() === "s") apply(C.split(state, IDS, IDS[viewing]));
+    else if (e.key.toLowerCase() === "t") toggleTop(IDS[viewing]);
   });
 
   // Keep the sticky bar from covering a set scrolled into view.
@@ -446,11 +518,20 @@
   });
 
   $("#shoot").textContent = DATA.shoot;
+  $("#reset").textContent = START ? "Reset to the key you loaded" : "Reset to the proposed sets";
+  try {
+    const savedMode = localStorage.getItem(MODE_KEY);
+    if (savedMode === "sets" || savedMode === "top") mode = savedMode;
+  } catch (e) { /* storage unavailable: keep the default */ }
+  for (const p of DATA.photos) tiles.set(p.id, makeTile(p));
   if (DATA.order !== "capture_time") {
     notice("Capture times were missing on at least one photo, so photos are in filename order.");
   }
-  for (const p of DATA.photos) tiles.set(p.id, makeTile(p));
-  load();
+  const restored = load();
+  if (START && !restored) {
+    notice("Started from an existing key: its sets, picks and top 10 are already filled in. " +
+      "Top 10 mode is on: tap the photos you would post from the whole shoot.");
+  }
   save();
   render();
 })();

@@ -11,7 +11,8 @@
   --warn-bg: #fbeee6;
   --ok-bg: #eef1e2;
   --you: #2f5f8a;
-  --bar-h: 96px;
+  --star: #a8730c;
+  --bar-h: 128px;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -28,6 +29,7 @@
     --warn-bg: #3a2418;
     --ok-bg: #262c19;
     --you: #8db8e0;
+    --star: #e8b54b;
     color-scheme: dark;
   }
 }
@@ -80,6 +82,10 @@ button.link {
 .bar h1 { font-size: 17px; margin: 0; font-weight: 650; }
 .actions-bar { display: flex; gap: 6px; }
 .bar-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 6px; font-size: 13px; }
+.seg { display: inline-flex; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; min-height: 32px; padding: 4px 12px; font-size: 13px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); font-weight: 600; }
 @media (max-width: 520px) {
   .wide-only { display: none; }
   .bar { padding-left: 12px; padding-right: 12px; }
@@ -168,6 +174,16 @@ main { padding: 12px 16px 40px; max-width: 1400px; margin: 0 auto; }
   padding: 2px 8px; border-radius: 999px;
 }
 .tile.picked .badge { display: block; }
+.tile .star {
+  display: none;
+  position: absolute; top: 6px; right: 6px;
+  background: var(--star); color: #ffffff;
+  font-size: 13px; font-weight: 700; line-height: 1;
+  padding: 4px 7px; border-radius: 999px;
+}
+.tile.top .star { display: block; }
+.mode-top .tile.top .shot { outline-color: var(--star); }
+.mode-top .tile:not(.top) .badge { opacity: 0.55; }
 .tile figcaption {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px;
   font: 12px/1.3 ui-monospace, Menlo, Consolas, monospace;
@@ -195,6 +211,7 @@ main { padding: 12px 16px 40px; max-width: 1400px; margin: 0 auto; }
 .viewer button { background: #2a2a27; color: #f2f1ec; border-color: #44433e; }
 .viewer button.primary { background: #a9bb63; border-color: #a9bb63; color: #151513; }
 .viewer button.primary.on { background: #f2f1ec; border-color: #f2f1ec; }
+.viewer button.on:not(.primary) { background: #e8b54b; border-color: #e8b54b; color: #151513; font-weight: 600; }
 .viewer-top {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top));
@@ -213,4 +230,8 @@ main { padding: 12px 16px 40px; max-width: 1400px; margin: 0 auto; }
   display: flex; justify-content: center; gap: 10px;
   padding: 10px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
-.viewer-bottom button { min-width: 130px; min-height: 44px; }
+.viewer-bottom button { min-width: 110px; min-height: 44px; }
+@media (max-width: 420px) {
+  .viewer-bottom { gap: 6px; padding-left: 8px; padding-right: 8px; }
+  .viewer-bottom button { min-width: 0; flex: 1; padding: 6px 8px; }
+}

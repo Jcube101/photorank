@@ -68,8 +68,9 @@ def ids(*numbers):
     return [f"DSC{n:05d}.JPG" for n in numbers]
 
 
-IDS  = ids(*range(1, 11))          # ten photos
-META = {"shoot": "t"}
+IDS   = ids(*range(1, 11))          # ten photos
+STEMS = [Path(i).stem for i in IDS]
+META  = {"shoot": "t"}
 # Sets DSC00001–03, DSC00004–07, DSC00008–10.
 THREE_SETS = ids(4, 8)
 
@@ -160,6 +161,12 @@ BAD_KEYS = {
         {"first": "DSC00001", "last": "DSC00005", "pick": "DSC00002", "acceptable": ["DSC00007"]},
         {"first": "DSC00006", "last": "DSC00010", "pick": "DSC00008"},
     ]},
+    "top10 too short":    _key(("DSC00001", "DSC00010", "DSC00004"), top10=STEMS[:9]),
+    "top10 unknown":      _key(("DSC00001", "DSC00010", "DSC00004"), top10=[*STEMS[:9], "DSC00099"]),
+    "top10 repeat":       _key(("DSC00001", "DSC00010", "DSC00004"), top10=[*STEMS[:9], "DSC00001"]),
+    "top10 not a list":   _key(("DSC00001", "DSC00010", "DSC00004"), top10="DSC00001"),
+    "top10 not names":    _key(("DSC00001", "DSC00010", "DSC00004"), top10=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    "top10 empty":        _key(("DSC00001", "DSC00010", "DSC00004"), top10=[]),
 }
 
 GOOD_KEYS = {
@@ -171,6 +178,8 @@ GOOD_KEYS = {
         {"first": "DSC00001", "last": "DSC00005", "pick": "DSC00002", "acceptable": ["DSC00003"]},
         {"first": "DSC00006", "last": "DSC00010", "pick": "DSC00008"},
     ]},
+    "top10 in any order": _key(("DSC00001", "DSC00010", "DSC00004"), top10=STEMS[::-1]),
+    "top10 null":         _key(("DSC00001", "DSC00010", "DSC00004"), top10=None),
 }
 
 
@@ -193,6 +202,25 @@ def test_page_and_harness_reject_photos_that_share_a_name(js):
     assert "share the name" in js("validateKey", key, photos)[0]["message"]
     with pytest.raises(ValueError):
         ev.resolve_key(key, photos)
+
+
+def test_a_shoot_under_ten_photos_needs_every_photo_in_its_top10(js):
+    photos = ids(1, 2, 3, 4)
+    base   = {"shoot": "t", "sets": [{"first": "DSC00001", "last": "DSC00004", "pick": "DSC00002"}]}
+    whole  = {**base, "top10": [Path(i).stem for i in photos]}
+    assert js("validateKey", whole, photos) == []
+    assert ev.resolve_top10(whole, photos) == photos
+    short  = {**base, "top10": ["DSC00001", "DSC00002", "DSC00003"]}
+    assert js("validateKey", short, photos) != []
+    with pytest.raises(ValueError):
+        ev.resolve_key(short, photos)
+
+
+def test_resolve_top10_gives_full_ids_in_shooting_order():
+    assert ev.resolve_top10(GOOD_KEYS["top10 in any order"], IDS) == IDS
+    assert ev.resolve_top10(GOOD_KEYS["one set"], IDS) is None
+    with pytest.raises(ValueError):
+        ev.resolve_top10(BAD_KEYS["top10 repeat"], IDS)
 
 
 def test_problems_point_at_the_set_they_are_about(js):
@@ -246,14 +274,88 @@ def test_corrections_count_merges_and_splits_against_the_proposal(js):
     assert js("corrections", THREE_SETS, ids(4, 6)) == {"merges": 1, "splits": 1, "total": 2}
 
 
+def test_a_one_photo_set_is_its_own_pick(js):
+    # Sets DSC00001–03, DSC00004 (one photo, never tapped), DSC00005–10.
+    state = {"starts": ids(4, 5), "picks": ids(2, 9)}
+    assert js("effectivePicks", IDS, state) == ids(2, 4, 9)
+    result = js("buildKey", META, IDS, state)
+    assert result["problems"] == []
+    assert result["key"]["sets"][1] == {"set": 2, "first": "DSC00004", "last": "DSC00004", "pick": "DSC00004"}
+
+
+def test_an_all_unique_shoot_needs_only_its_top10(js):
+    every = ids(*range(2, 11))                       # every photo starts a set
+    state = {"starts": every, "picks": [], "top10": IDS}
+    result = js("buildKey", META, IDS, state)
+    assert result["problems"] == []
+    assert [s["pick"] for s in result["key"]["sets"]] == STEMS
+    assert ev.resolve_top10(result["key"], IDS) == IDS
+
+
+def test_merging_two_one_photo_sets_asks_for_a_pick(js):
+    state  = {"starts": ids(2, 3), "picks": ids(5)}   # DSC00001, DSC00002, DSC00003–10
+    merged = js("mergeWithPrevious", state, IDS, "DSC00002.JPG")
+    assert js("effectivePicks", IDS, merged) == ids(5)
+    assert [p["set"] for p in js("buildKey", META, IDS, merged)["problems"]] == [1]
+
+
+def test_top10_toggles_and_stops_at_ten(js):
+    state = {"starts": [], "picks": ids(1), "top10": []}
+    for photo in reversed(IDS):
+        state = js("toggleTop", state, IDS, photo)
+    assert state["top10"] == IDS                       # kept in shooting order
+    assert state["picks"] == ids(1)                    # picks untouched
+    assert js("toggleTop", state, IDS, "GONE.JPG") == state
+    state = js("toggleTop", state, IDS, "DSC00004.JPG")
+    assert state["top10"] == ids(1, 2, 3, 5, 6, 7, 8, 9, 10)
+
+
+def test_adding_to_a_full_top10_changes_nothing(js):
+    photos = ids(*range(1, 13))
+    full   = {"starts": [], "picks": [], "top10": photos[:10]}
+    assert js("toggleTop", full, photos, "DSC00011.JPG") == full
+    small  = {"starts": [], "picks": [], "top10": ids(1, 2)}
+    assert js("toggleTop", small, ids(1, 2), "DSC00001.JPG")["top10"] == ids(2)
+
+
+def test_edits_keep_the_top10(js):
+    state = {"starts": THREE_SETS, "picks": ids(2, 5, 10), "top10": ids(3, 6)}
+    assert js("split", state, IDS, "DSC00006.JPG")["top10"] == ids(3, 6)
+    assert js("mergeWithPrevious", state, IDS, "DSC00004.JPG")["top10"] == ids(3, 6)
+    assert js("choosePick", state, IDS, "DSC00007.JPG")["top10"] == ids(3, 6)
+
+
+def test_a_complete_top10_is_exported_and_a_partial_one_blocks_export(js):
+    picked = {"starts": THREE_SETS, "picks": ids(2, 5, 10)}
+    result = js("buildKey", META, IDS, {**picked, "top10": IDS[::-1]})
+    assert result["problems"] == []
+    assert result["key"]["top10"] == STEMS
+    assert list(result["key"]) == ["shoot", "photo_count", "top10", "sets"]
+    assert json.loads(js("formatKey", result["key"])) == result["key"]
+    ev.resolve_key(result["key"], IDS)
+
+    partial = js("buildKey", META, IDS, {**picked, "top10": ids(1, 2, 3)})
+    assert len(partial["problems"]) == 1
+    assert partial["problems"][0]["set"] is None and "3 of 10" in partial["problems"][0]["message"]
+
+    none = js("buildKey", META, IDS, {**picked, "top10": []})
+    assert none["problems"] == [] and "top10" not in none["key"]
+
+
 def test_saved_progress_is_cleaned_against_the_current_photos(js):
     saved = {
         "starts": ["DSC00008.JPG", "DSC00001.JPG", "GONE.JPG", "DSC00004.JPG", "DSC00004.JPG"],
         "picks":  ["GONE.JPG", "DSC00002.JPG"],
     }
-    assert js("normalize", saved, IDS) == {"starts": THREE_SETS, "picks": ids(2)}
-    assert js("normalize", None, IDS) == {"starts": [], "picks": []}
-    assert js("normalize", {"starts": "junk"}, IDS) == {"starts": [], "picks": []}
+    assert js("normalize", saved, IDS) == {"starts": THREE_SETS, "picks": ids(2), "top10": []}
+    assert js("normalize", None, IDS) == {"starts": [], "picks": [], "top10": []}
+    assert js("normalize", {"starts": "junk"}, IDS) == {"starts": [], "picks": [], "top10": []}
+
+
+def test_saved_top10_is_cleaned_and_capped(js):
+    saved = {"starts": [], "picks": [], "top10": ["GONE.JPG", *ids(9, 2, 2), *ids(*range(1, 13))]}
+    assert js("normalize", saved, IDS)["top10"] == IDS                     # ten, in shooting order
+    assert js("normalize", saved, IDS[:4])["top10"] == IDS[:4]            # a 4-photo shoot keeps 4
 
 
 # ---------------------------------------------------------------------------
@@ -411,3 +513,86 @@ def test_main_rejects_photos_that_share_a_name(tmp_path, capsys):
     Image.new("RGB", (8, 8)).save(shoot / "A.png")
     assert ls.main(["--input", str(shoot), "--out", str(tmp_path / "o")]) == 1
     assert "share a name" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Starting from an existing key
+# ---------------------------------------------------------------------------
+
+LOADED_KEY = {
+    "shoot": "t", "camera": "cam", "photo_count": 10,
+    "top10": STEMS[::-1],
+    "sets": [
+        {"set": 1, "first": "DSC00001", "last": "DSC00003", "pick": "DSC00002"},
+        {"set": 2, "first": "DSC00004", "last": "DSC00007", "pick": "DSC00005", "acceptable": ["DSC00006"]},
+        {"set": 3, "first": "DSC00008", "last": "DSC00010", "pick": "DSC00010"},
+    ],
+}
+
+
+def test_key_start_turns_a_key_into_the_pages_state():
+    start = ls.key_start(LOADED_KEY, IDS)
+    assert start == {
+        "starts": THREE_SETS,
+        "picks": ids(2, 5, 10),
+        "top10": IDS,
+        "acceptable": {"DSC00004|DSC00007": ["DSC00006"]},
+    }
+
+
+def test_a_loaded_key_exports_unchanged(js):
+    start  = ls.key_start(LOADED_KEY, IDS)
+    meta   = {"shoot": "t", "camera": "cam", "acceptable": start["acceptable"]}
+    result = js("buildKey", meta, IDS, js("normalize", start, IDS))
+    assert result["problems"] == []
+    expected = {**LOADED_KEY, "top10": STEMS}          # exported in shooting order
+    assert result["key"] == expected
+
+
+def test_acceptable_is_dropped_only_from_a_set_that_changed(js):
+    start = ls.key_start(LOADED_KEY, IDS)
+    meta  = {"shoot": "t", "acceptable": start["acceptable"]}
+    state = js("split", js("normalize", start, IDS), IDS, "DSC00007.JPG")
+    sets  = js("buildKey", meta, IDS, state)["key"]["sets"]
+    assert all("acceptable" not in s for s in sets)
+
+
+def test_key_start_rejects_a_key_that_does_not_fit():
+    with pytest.raises(ValueError):
+        ls.key_start(BAD_KEYS["gap"], IDS)
+
+
+def test_main_starts_from_a_key(tmp_path, capsys):
+    shoot = tmp_path / "folder_name"
+    shoot.mkdir()
+    for i, taken in enumerate(["2026:01:01 10:00:00", "2026:01:01 10:00:02", "2026:01:01 10:05:00"], 1):
+        _jpeg(shoot / f"DSC{i:05d}.JPG", taken=taken)
+    key_path = tmp_path / "answer_key.json"
+    key_path.write_text(json.dumps({
+        "shoot": "from_key", "camera": "cam",
+        "top10": ["DSC00001", "DSC00002", "DSC00003"],
+        "sets": [{"first": "DSC00001", "last": "DSC00002", "pick": "DSC00001"},
+                 {"first": "DSC00003", "last": "DSC00003", "pick": "DSC00003"}],
+    }))
+    out  = tmp_path / "labeller"
+    args = ["--input", str(shoot), "--out", str(out), "--cache", str(tmp_path / "cache.json"),
+            "--thumb", "40", "--large", "0", "--key", str(key_path)]
+
+    assert ls.main(args) == 0
+    page = (out / "index.html").read_text()
+    data = json.loads(re.search(r'id="labeller-data">(.*?)</script>', page, re.DOTALL).group(1))
+    assert data["shoot"] == "from_key" and data["camera"] == "cam"
+    assert data["start"]["starts"] == ids(3)
+    assert data["start"]["picks"] == ids(1, 3)
+    assert data["start"]["top10"] == ids(1, 2, 3)
+    assert data["start_hash"]
+
+    key_path.write_text(json.dumps({"shoot": "x", "sets": [
+        {"first": "DSC00001", "last": "DSC00002", "pick": "DSC00001"}]}))     # leaves DSC00003 out
+    assert ls.main(args) == 1
+    assert "doesn't fit these photos" in capsys.readouterr().err
+
+
+def test_page_without_a_key_starts_from_the_proposal():
+    data, _ = _page()
+    assert data["start"] is None and data["start_hash"] is None

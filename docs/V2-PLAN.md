@@ -1025,6 +1025,7 @@ owner suggested.
 
 - **Builds:** `label_shoot.py --key`, the Top 10 mode, the default pick for a one-photo set; `top10` in the key format, `resolve_key()` and `validateKey()`; tests; `eval/README.md` (§9.9).
 - **Gate:** Wat Arun's key gains your `top10`, exported from the labeller and committed. Checked in the labeller page; nothing changes on the phone or the Pi.
+- *Built 2026-11-29. A key's sets, picks, `acceptable` near-ties and top 10 survive a re-export unchanged (tested). The gate is yours.*
 
 #### B1: Pi storage, the set endpoint and the sweep timer
 
