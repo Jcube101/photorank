@@ -8,7 +8,7 @@
 - **One Phase B.** The old Phase B and C are merged and rewritten: §9 is the design, §10 the API, §11.2 the build steps (B0–B6). The old text is in Appendix A.
 - **A shortlist across the whole shoot.** A full shoot (about 20–300 photos, up to about 40 sets) becomes one ordered list. A dial cuts it at 5, 10 or 20 (default 10), and the shortlisted originals download to the phone as a zip. See §9.
 - **Two rounds.** The set round scores each set, one synchronous request per set. The final round ranks a pool of each set's top 2 (at most 60) in one Gemini call. A shoot of 40 photos or fewer skips the set round. See §9.3.
-- **The Pi keeps shrunk copies for 7 days, and the phone keeps the shoot for 7 days.** The Pi's copies are 1.5 MP, with no metadata and never originals; a systemd timer deletes them. The phone keeps the shrunk copies, the results and the shortlisted originals. A shoot can then be reopened within the week without uploading anything again. "New shoot" deletes both at once. This changes the privacy rules; see §9.4, §9.5 and §9.8. (Phone retention changed from 24 h in the PR #27 review.)
+- **The Pi keeps shrunk copies for 7 days, and the phone keeps the shoot for 7 days.** The Pi's copies are 1.5 MP, with no metadata and never originals; an hourly systemd timer deletes them at 6 days 22 hours, so none is on disk at 7 days (B1). The phone keeps the shrunk copies, the results and the shortlisted originals. A shoot can then be reopened within the week without uploading anything again. "New shoot" deletes both at once. This changes the privacy rules; see §9.4, §9.5 and §9.8. (Phone retention changed from 24 h in the PR #27 review.)
 - **Out of scope:** HEIC, merge and split, profiles in shoot mode, and the rest of §9.11.
 
 **Decisions, 2026-11-26** (from the Phase A evaluation on Wat Arun; each is also
@@ -466,6 +466,7 @@ capped. Whether Android's picker takes all 187 at once is untested (Q4).
 - **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Above 50 MP, or when the frame size can't be read, it is decoded with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`, so the browser can decode straight to the target size where it supports that. A 200 MP phone photo (199.7 MP) is therefore decoded, at the target size. *Confirmed by the owner 2026-11-29.*
 - **Shrink to a fixed 1.5 MP**, up or down: scale = √(1,500,000 ÷ (w × h)), JPEG quality 0.85, about 230 KB (§2). Every photo in a shoot is then scored at the same resolution. That matters because sharpness depends on it: one photo measures 2084 at 0.75 MP and 736 at 6 MP (LEARNINGS 2026-11-27). Quick pick keeps "at most 1.5 MP".
 - **No stripped-original fallback.** If the photo can't be re-encoded, it is left out and named, with each failed stage in Details (§9.8). Quick pick's fallback uploads the original JPEG with its metadata cut out. Here that would put a full-resolution copy on the Pi for 7 days, scored at another resolution (V2-REVIEW J2). So shoot mode never needs the `orientations` field, and never sends it.
+- **Strip the canvas output.** Chrome's canvas JPEG carries a 472-byte ICC profile (APP2, Google's generic "sRGB"), which the Pi's allowlist refuses (§10.1; found in B1 with headless Chromium). Every shrunk copy goes through `stripJpegMetadata()` (`src/lib/stripJpeg.js`) before it is stored or sent. That drops the profile and the JFIF header, and leaves the pixels identical (`tests/test_shoot_canvas_jpeg_e2e.py`).
 - From the same canvas: the 64 × 64 downscale for the dHash and HSV histogram (§7.2), and a 320 px thumbnail for the review screen.
 - Store the shrunk JPEG, thumbnail, capture time and its source, and fingerprints on the phone (§9.5) before starting the next photo. Then release the bitmap and the canvas.
 - **Screen wake lock** (`navigator.wakeLock`) from here until the final round returns, taken again whenever the page comes back to the front. If it is refused, the run continues and Details says so.
@@ -579,13 +580,15 @@ only. Quick pick (`POST /rank`) still deletes every photo before it responds.
 | | |
 |---|---|
 | **What** | The phone's 1.5 MP JPEGs, byte for byte, once they pass validation (§10.1): no EXIF, XMP, ICC, IPTC or comment segment, and nothing after the image. Never originals. No scores, notes, filenames or other metadata are stored with them. |
-| **Where** | `/var/lib/photorank/shoots/<shoot_id>/<key>.jpg`, where `key` is the first 32 hex characters of SHA-256 of `shoot_id + "/" + photo_id`. Naming files by this hash means no filename is ever written to disk; the server recomputes it from the IDs in each request. Each shoot directory also holds `.created`, written at its first upload, whose mtime is the shoot's age. |
-| **Permissions** | systemd `StateDirectory=photorank` with `StateDirectoryMode=0700` creates the directory, owned by the service user. `UMask=0077` makes every file 0600. Only the service user and root can read them. Several other services on this Pi run as the same user (checked 2026-11-29), so this does not isolate the copies from them. |
+| **Where** | `/var/lib/photorank/shoots/<shoot_id>/<key>.jpg`, where `key` is the first 32 hex characters of SHA-256 of `shoot_id + "/" + photo_id`. Naming files by this hash means no filename is ever written to disk; the server recomputes it from the IDs in each request. Each shoot directory also holds `.created`, written at its first upload, whose mtime is the shoot's age. The store itself holds `.store_version`, `.last_sweep` and `.lock`, all empty but the version (`deploy/README.md` has the full layout). The API finds it through `$STATE_DIRECTORY`, which systemd sets. |
+| **Permissions** | systemd `StateDirectory=photorank` with `StateDirectoryMode=0700` creates the directory, owned by the service user. `UMask=0077` makes every file 0600, and the code creates them 0700 and 0600 itself, so the modes hold without the unit too. Only the service user and root can read them. Several other services on this Pi run as the same user (checked 2026-11-29), so this does not isolate the copies from them. |
 | **Disk** | About 230 KB a photo (§2; the largest seen is 570 KB). Wat Arun is about 45 MB; 300 photos, 70–170 MB. Normally one shoot at a time, because "New shoot" deletes the last one. A hard cap, `SHOOT_STORE_MAX_BYTES` = 2 GB, makes uploads fail closed with 507 beyond it. The SD card has 21 GB free (checked 2026-11-29). |
-| **Lifetime** | At most 7 days after `.created`; nothing extends it. That matches the phone, which keeps the shoot for 7 days so it can be reopened without uploading again (§9.5). Deleted earlier by `DELETE /shoot/{id}`, which the phone sends on "New shoot". |
-| **Sweep** | `photorank-sweep.timer` runs hourly with `Persistent=true`, so a run missed while the Pi was off happens at boot. It starts `photorank-sweep.service`, a oneshot running as the service user, which deletes every shoot whose `.created` is older than 7 days and then writes `.last_sweep`. The API runs the same function at startup. The unit files are committed under `deploy/` in B1. |
+| **Lifetime** | Deleted by the first sweep after `.created` is **6 days 22 hours** old; nothing extends it. Sweeps run hourly, so no copy is on disk at 7 days, even if one run is missed. *Changed in B1: a sweep at exactly 7 days would leave copies up to an hour past it.* The phone keeps the shoot for 7 days, so it can be reopened without uploading again (§9.5). Deleted earlier by `DELETE /shoot/{id}`, which the phone sends on "New shoot". An upload to a shoot already past 6 days 22 hours deletes it and starts it again, so nothing is added to a shoot that is due to go. |
+| **Sweep** | `photorank-sweep.timer` runs hourly with `Persistent=true`, so a run missed while the Pi was off happens at boot. It starts `photorank-sweep.service`, a oneshot running as the service user, which deletes every shoot whose `.created` is 6 days 22 hours old or more (or which has none, which only a crash mid-create leaves) and any half-written file over an hour old, then stamps `.last_sweep`. It is `python -m api.shoot_store sweep`: standard library only, no `.env`, and it can write only to its state directory. The API runs the same function at startup. Unit files, install and checks: `deploy/` and `deploy/README.md`. |
 | **PrivateTmp** | The store is deliberately **not** in `/tmp`. With `PrivateTmp=true` (V2-REVIEW J6, parked in §9.12), the service gets its own `/tmp`, which systemd wipes on every restart and therefore on every deploy. Every shoot would be lost mid-run, and the separate sweep service couldn't even see it. A `/var/lib` store is unaffected by the setting. Uploads still pass through `/tmp` while one request is parsed, as in v1, and are deleted in its `finally`. |
-| **If the timer fails** | (1) Startup still sweeps. (2) Every upload request sweeps first when `.last_sweep` is more than an hour old: one directory listing. (3) If a sweep itself fails, uploads fail closed (503 `sweep_failed`), and `GET /shoot/limits` reports `"sweep_ok": false`, which the app shows as "Pi cleanup is failing". A broken timer therefore never keeps photos quietly. To check: `systemctl list-timers photorank-sweep.timer` and `journalctl -u photorank-sweep`. |
+| **If the timer fails** | (1) Startup still sweeps. (2) Every upload request sweeps first when `.last_sweep` is more than an hour old: one directory listing. (3) If a sweep itself fails, uploads fail closed (503 `sweep_failed`), and `GET /shoot/limits` reports `"sweep_ok": false` (also when no sweep has succeeded for 2 hours), which the app shows as "Pi cleanup is failing". A broken timer therefore never keeps photos quietly. To check: `systemctl list-timers photorank-sweep.timer` and `journalctl -u photorank-sweep` (more in `deploy/README.md`). |
+| **Layout version** | `.store_version` holds the store's layout version (`api/shoot_store.py:STORE_VERSION`, now 1). A sweep that finds another value, or shoots with no marker, deletes every stored shoot and writes the current one. The phone then gets 404 `unknown_shoot` from the final round and sends its photos again (§10.4), so the API never misreads files written in an old layout. Bump it with any change to the layout. *Added at the owner's request, 2026-11-29.* |
+| **One change at a time** | Every write, delete and sweep holds an exclusive `flock` on `.lock`, across the API's threads and the sweep service. Files are written to a temporary name and renamed, so a reader never sees half a file. |
 | **What "deleted" means** | An unlink on the SD card. The blocks can stay readable until they are reused; the weekly `fstrim.timer` already on this Pi discards freed blocks where the card supports it. Disk encryption is out of scope. |
 | **Never served back** | No endpoint returns a stored image. |
 
@@ -608,7 +611,7 @@ alone is the fallback.
 
 | Store | Key | Holds |
 |---|---|---|
-| `shoot` | `"current"` | `shoot_id`, created time, schema and grouping versions, status, each picked file's `(name, size, lastModified)`, the grouping, each set's status and result, the final order, the dial, stars, pick changes, and the run's Details log (§9.8) |
+| `shoot` | `"current"` | `shoot_id`, created time, format and grouping versions, status, each picked file's `(name, size, lastModified)`, the grouping, each set's status and result, the final order, the dial, stars, pick changes, and the run's Details log (§9.8) |
 | `photos` | `photo_id` | shrunk JPEG, thumbnail, capture time and its source, dHash, histogram, prepare status |
 | `originals` | `photo_id` | a copy of an original that has been in the shortlist |
 | `meta` | `"pending_delete"` | shoot IDs whose `DELETE` hasn't reached the Pi yet. It outlives the shoot. |
@@ -631,7 +634,7 @@ the shoot when the phone runs low on space; if that is refused, Details says
 so and the run continues. Chrome lets one origin use a large share of the
 disk, so the quota shouldn't bind. B2 confirms it with all 187 photos.
 
-**Kept for 7 days**, the same as the Pi's copies, so a shoot can be reopened
+**Kept for 7 days**, like the Pi's copies (which go two hours sooner), so a shoot can be reopened
 within the week without uploading anything again. While one is stored, the
 upload screen offers it ("Your shoot from 29 Nov · 187 photos · Open").
 **New shoot** deletes it at once, on the phone and, with
@@ -639,10 +642,19 @@ upload screen offers it ("Your shoot from 29 Nov · 187 photos · Open").
 is kept in `pending_delete` and tried again at the next launch. After 7 days
 the phone clears the shoot itself, checked at launch and whenever the app
 returns to the upload screen (never mid-screen). That clear is local: the
-Pi's own sweep removes its copies at the same age (§9.4). The phone's clock
-starts when the photos are picked, a few minutes before the Pi's first
-upload, so the phone's copy always goes first. *Changed from 24 h in the
-PR #27 review.*
+Pi's own sweep removes its copies two hours earlier, at 6 days 22 hours
+(§9.4). A shoot reopened in its last hours still opens from phone storage,
+since review and the zip need nothing from the Pi; only a final round sent
+again would find the copies gone, and that already sends them again (§10.4).
+*Changed from 24 h in the PR #27 review.*
+
+**Format version.** The `shoot` record holds a format version. A build that
+opens a stored shoot saved with another one shows "This shoot was saved by an
+older version · Start new" ("a newer version" after a rollback) instead of
+failing, and **Start new** deletes it as New shoot does, on the phone and on
+the Pi. It never tries to read the old one. Bump it with any change to what
+the four stores hold. The Pi's store has the same idea (§9.4, Layout
+version). *Added at the owner's request, 2026-11-29; built in B2.*
 
 **Shortlisted originals are copied as they join the shortlist.** That happens
 when the final round returns (the dial's default top 10), when the dial
@@ -704,7 +716,7 @@ tab, or the sign-in tab (§9.8), never sends the same sets twice.
 - `src/lib/freshness.js` reloads only on the upload screen with nothing picked. Phase B adds a third condition: no run in progress (preparing, a set or final request outstanding, or a set still to send). A finished shoot kept for the week doesn't block updates, or a deploy could wait 7 days. Reloading during a run would drop the in-memory file handles. After a reload, a photo starred later whose original wasn't copied asks for a re-pick (§9.5).
 - Shoot-mode code is never loaded with `import()`. A deploy rebuilds `frontend/dist`, which deletes the old build's chunks, and the SPA fallback answers a missing chunk with `index.html`, so a lazy load mid-run would fail. Shoot mode ships in the entry bundle.
 - The service worker never reloads the page (there is no `controllerchange` handler). It stays that way.
-- A build that finds a stored shoot with a schema or grouping version it can't continue says so and offers **Start over**. It never guesses.
+- A build that finds a stored shoot with another format or grouping version shows "This shoot was saved by an older version · Start new" instead of failing (§9.5). It never guesses.
 
 **A "Details" line for phone-only failures, across the whole run.** One log per
 shoot, stored with it (so it survives a kill), cleared with it, and never
@@ -800,11 +812,13 @@ allow the Pi's copies; the wording is proposed with this plan.
   - it decodes;
   - 1,470,000–1,530,000 pixels (1.5 MP ± 2%);
   - at most 1.5 MB;
-  - only the segments a decoder needs (SOI, APP0/JFIF, DQT, SOFn, DHT, DRI, SOS, RSTn, EOI) and nothing after EOI. This is the allowlist `src/lib/stripJpeg.js` already applies.
-- **Size:** at most 20 files a request. With 1.5 MB each that is 30 MB, so a `Content-Length` over 32 MB is a 413 before parsing. Cloudflare's own limit is 100 MB.
-- **Time:** Cloudflare drops a request after 100 s (524). Each request has a server budget of 85 s. A set's Gemini attempt times out at 45 s (google-genai `HttpOptions.timeout`), and the existing retries run only while the budget still allows a full attempt. The final round makes one attempt, of up to 80 s. A request that runs out of budget is a 504 `deadline`.
+  - only the segments a decoder needs: SOI; APP0 only as the plain 16-byte JFIF header with no thumbnail; APP14 only as the 12-byte Adobe header; exactly one SOFn; DHT, DAC, DQT, DRI, DNL; SOS with its data (RSTn inside it); and EOI as the last two bytes. This is `src/lib/stripJpeg.js`'s allowlist plus the plain JFIF header (`api/shrunk_jpeg.py`). It refuses EXIF and XMP (APP1), ICC (APP2), IPTC (APP13), comments, unknown markers and anything after the image. A canvas JPEG passes once stripped (§9.2).
+  - The 422 names each refused photo in `photo_ids` and counts the reasons ("metadata segment (APP2) (3)"). A reason never quotes the file.
+- **Size:** at most 20 files a request. With 1.5 MB each that is 30 MB, so a `Content-Length` over 32 MB is a 413 before parsing. The body is also counted as it streams, so a request without `Content-Length` can't pass the limit either. Cloudflare's own limit is 100 MB.
+- **Fields:** only `files`. Any other field (`capture_times`, `orientations`, anything) is a 422 and nothing is stored.
+- **Time:** Cloudflare drops a request after 100 s (524). Each request has a server budget of 85 s. A set's Gemini attempt times out at 45 s (google-genai `HttpOptions.timeout`), and the existing retries run only while the budget still allows a full attempt. google-genai sends the timeout to Google as the request's deadline, and Google refuses one under 10 s (400 `INVALID_ARGUMENT`), so a first attempt may be shortened to fit the budget but never below 10 s. An attempt past its deadline comes back as a 504 `DEADLINE_EXCEEDED` just before the timeout (measured in B1). The final round makes one attempt, of up to 80 s. A request that runs out of budget is a 504 `deadline`.
 - **Errors:** JSON `{"detail": {"code": "…", "message": "…"}}`. Where the phone needs a list to act on, `photo_ids` is added; it is never logged.
-- **Logging:** status, code, counts and timings only. Never photo IDs, set membership, Gemini replies or notes (privacy rule 2).
+- **Logging:** status, code, counts and timings only. Never photo IDs, set membership, Gemini replies or notes (privacy rule 2). An exception is logged by its type and line, never its message. uvicorn's access log has each request's path, so a shoot's random ID and its set IDs, as for every route; never a photo ID.
 - **Idempotency:** a write is keyed by `(shoot_id, photo_id)` and replaces that file (written to a temporary name, then renamed). The Pi stores no scores, so a set sent again is scored again, and the phone keeps the first result it received. Sending again is always safe.
 - **Deleted shoots:** `DELETE` keeps the `shoot_id` on an in-memory list for an hour. A write to it in that hour is a 410 `deleted` and stores nothing, so a stale request can't bring a deleted shoot back.
 
@@ -851,7 +865,8 @@ the IDs, `top3`, the weights and the latency.
 | 502 | `gemini_failed` | Gemini failed after its retries | retries (§10.7) |
 | 503 | `sweep_failed` | storage cleanup is failing (§9.4) | stops the run and says so |
 | 504 | `deadline` | the 85 s budget ran out | retries |
-| 507 | `store_full` | the store is over its cap (§9.4) | stops the run and says so |
+| 507 | `store_full` | the store is over its cap, or the disk is full (§9.4) | stops the run and says so |
+| 500 | `internal` | anything else (a bug); its type and line are logged | fails the set; Details |
 
 Photos stored before a 502 or 504 stay stored, since they are valid, and the
 retry replaces them.
@@ -914,7 +929,8 @@ evaluation tell results from different prompts apart.
 ### 10.5 `DELETE /shoot/{shoot_id}`
 
 Deletes the shoot's directory and returns 204, also when there was nothing to
-delete. The phone sends it on **New shoot**, after aborting its own requests
+delete. A delete that fails is a 500 `delete_failed`, and the phone keeps it
+in `pending_delete`. The phone sends it on **New shoot**, after aborting its own requests
 for that shoot. One that fails is retried at the next launch (§9.5). In production `DELETE` is same-origin;
 the dev server runs on another origin, so it needs `DELETE` added to the CORS
 `allow_methods`.
@@ -1035,10 +1051,15 @@ owner suggested.
   2. `https://photorank.job-joseph.com/shoot/limits` opens and shows `"sweep_ok": true`. This proves Access and routing.
   3. I run a smoke script against the Pi with Wat Arun's first 3 sets and report: each set's top 3; the files in `/var/lib/photorank/shoots/` (mode 0600, hashed names, valid JPEGs with no metadata); a set sent twice leaving the same files; a `DELETE` leaving nothing; a back-dated `.created` swept by the timer.
 - **Found out here:** whether google-genai's timeout behaves as expected; whether Chrome's canvas JPEGs pass the allowlist (tested with headless Chromium's output).
+- *Built 2026-11-29; waiting for the owner's OK to merge (it changes how photos are stored).* Found:
+  1. **The timeout works as a hard cap,** enforced by Google: google-genai sends it as the request's deadline, an attempt past it returns 504 `DEADLINE_EXCEEDED` just before it, and Google refuses a deadline under 10 s (§10.1).
+  2. **Chrome's canvas JPEG fails the allowlist as it comes:** it embeds a 472-byte sRGB ICC profile (APP2). Stripped with the phone's own `stripJpeg.js` it passes, with identical pixels, so B2 strips every canvas output (§9.2).
+  3. Before merging, `scripts/smoke_shoot.py` passed 16 of 16 checks against the branch on port 8017 with a scratch store and real Gemini (Wat Arun's first 3 sets: 4, 5 and 4 photos, Gemini 5.7–8.2 s, requests 8–12 s, three in flight). After deploying it runs against the live store with `--sweep timer` for the gate.
+  4. The expiry is 6 days 22 hours, not 7 days, so no copy is on disk at 7 days with an hourly sweep (§9.4).
 
 #### B2: Phone prepare, group and upload loop
 
-- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; the 7-day clear, and New shoot's `DELETE` with `pending_delete`; the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
+- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, stripping the canvas output, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; the 7-day clear, and New shoot's `DELETE` with `pending_delete`; the format version and its "saved by an older version · Start new" screen (§9.5); the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
 - **Gate (phone, with Wat Arun's 187 originals):**
   1. Pick all 187, in two picks if one isn't enough. Preparing finishes without a crash and the screen stays on.
   2. "Found 35 sets", with the same boundaries as the CLI (`core/group.py`), shown on a debug line.
@@ -1047,6 +1068,7 @@ owner suggested.
   5. Mid-run, open the Access logout URL in a tab (§9.8). The app says "Sign in again", never offline, and carries on after you sign in.
   6. I deploy a new build mid-run. The run carries on, and the app updates after **New shoot**.
   7. **New shoot** empties the phone's storage and the shoot's directory on the Pi.
+  8. I deploy a build with the format version bumped while a shoot is stored. Opening the app shows "This shoot was saved by an older version · Start new", and Start new clears it on the phone and the Pi.
 - **Found out here:** the picker's limit at 187 (Q4); prepare time and memory per photo; IndexedDB quota and write speed with about 45 MB; whether the installed app and a browser tab share the Access cookie; `createImageBitmap` resize support; the 200 MP guard, if the phone can produce such a photo.
 
 #### B3: The final round and the small-shoot path

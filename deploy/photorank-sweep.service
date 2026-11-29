@@ -1,0 +1,23 @@
+# /etc/systemd/system/photorank-sweep.service: deletes Full shoot copies before
+# they are 7 days old. Started hourly by photorank-sweep.timer.
+# Install and check: deploy/README.md.
+[Unit]
+Description=PhotoRank: delete Full shoot copies older than 6 days 22 hours
+
+[Service]
+Type=oneshot
+User=jcube
+Group=jcube
+WorkingDirectory=/home/jcube/projects/photorank
+# The same store as photorank.service: /var/lib/photorank, in $STATE_DIRECTORY.
+StateDirectory=photorank
+StateDirectoryMode=0700
+UMask=0077
+# Standard library only: no .env, no secrets.
+ExecStart=/home/jcube/projects/photorank/venv/bin/python -m api.shoot_store sweep
+
+# It only needs to read the code and delete in its own state directory.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes

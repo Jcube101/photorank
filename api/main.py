@@ -3,9 +3,12 @@ Phase 2 — FastAPI wrapper around the PhotoRank core pipeline.
 
 POST /rank   — rank 2–20 uploaded images
 GET  /health — liveness / config check
+/shoot/...   — Full shoot (api/shoot.py, docs/V2-PLAN.md §10)
 
 Temp files live in /tmp/photorank_{uuid}/ and are deleted via try/finally
-even when scoring fails. Photos never persist past the request lifecycle.
+even when scoring fails. Quick pick's photos never persist past the request
+lifecycle. Full shoot keeps shrunk copies for up to 7 days (api/shoot_store.py,
+CLAUDE.md privacy rule 6).
 """
 
 import json
@@ -14,6 +17,7 @@ import os
 import shutil
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Optional
@@ -27,6 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 load_dotenv()
 
+from api import shoot as shoot_api
 from core.group import read_capture_time
 from core.ingest import cleanup, ingest
 from core.profiles import BURST_WEIGHTS, PROFILES, validate_weights
@@ -55,7 +60,16 @@ def _reject(status: int, detail: str) -> HTTPException:
     logger.warning("/rank rejected: %d — %s", status, detail)
     return HTTPException(status, detail=detail)
 
-app = FastAPI(title="PhotoRank API", version="1.0")
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # Full shoot's copies are swept at startup too, not only by the timer
+    # (V2-PLAN §9.4). A failed sweep is logged and never stops /rank.
+    shoot_api.startup_sweep()
+    yield
+
+
+app = FastAPI(title="PhotoRank API", version="1.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -70,7 +84,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://127.0.0.1:8080",
     ],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],  # DELETE: /shoot/{id}, from the dev server
     allow_headers=["*"],
 )
 
@@ -424,6 +438,13 @@ def _run_set(photos: list[dict], profile: str, weights: dict) -> dict:
         "ranked":             ranked,
         "left_out":           [],  # only unreadable / unscorable photos; _left_out adds them
     }
+
+
+# ---------------------------------------------------------------------------
+# Full shoot: /shoot/... (declared before the static mount, as /rank is)
+# ---------------------------------------------------------------------------
+
+app.include_router(shoot_api.router)
 
 
 # ---------------------------------------------------------------------------

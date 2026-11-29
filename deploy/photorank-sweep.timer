@@ -1,0 +1,14 @@
+# /etc/systemd/system/photorank-sweep.timer: runs photorank-sweep.service hourly.
+# Install and check: deploy/README.md.
+[Unit]
+Description=PhotoRank: hourly sweep of Full shoot copies
+
+[Timer]
+Unit=photorank-sweep.service
+OnCalendar=hourly
+AccuracySec=1min
+# An hour missed while the Pi was off is run at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
