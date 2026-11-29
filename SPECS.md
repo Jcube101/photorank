@@ -616,7 +616,9 @@ These rules apply in every phase and cannot be relaxed:
    exception is Full shoot's shrunk copies (rule 1). Scores, notes and
    results are never stored, there or anywhere.
 4. **Temp directory only.** In Phase 2+, uploaded files go to a
-   `tempfile.mkdtemp()` directory, not the project tree.
+   `tempfile.mkdtemp()` directory, not the project tree. The service has a
+   private `/tmp` (`PrivateTmp=true`), which no other service can see and
+   systemd empties whenever it stops.
 5. **EXIF stripping.** Strip EXIF before sending to Gemini. Phone photos
    contain GPS coordinates; they must never leave the device.
 
