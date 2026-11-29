@@ -578,6 +578,23 @@ mid-flight.
 Returns 200 if the service is up. `gemini_key_set` reflects whether
 `GEMINI_API_KEY` is set — does not validate the key.
 
+### 6.3 Full shoot: `/shoot/...` (v2 Phase B)
+
+The full contract is `docs/V2-PLAN.md` §10; the router is `api/shoot.py`.
+Step B1 serves three routes (B3 adds `/photos` and `/final`):
+
+| Route | Does | Returns |
+|---|---|---|
+| `POST /shoot/{shoot_id}/sets/{set_id}` | Stores one set's 1–20 shrunk copies, then scores them where they are: face signals and one Gemini call, `SHOOT_WEIGHTS` (V2-PLAN §10.2). | The set's ranked photos with breakdowns, its `top3`, the weights and Gemini's latency. |
+| `DELETE /shoot/{shoot_id}` | Deletes everything stored for the shoot. Writes to it are refused (410) for an hour after. | 204, also when nothing was stored. |
+| `GET /shoot/limits` | Nothing (no side effects). The phone's pre-flight check and sign-in probe. | The limits below and `sweep_ok`. |
+
+- **IDs:** `shoot_id` is 32 lowercase hex characters (random, from the phone); `set_id` is `s` and 2–3 digits; each file part's filename is its `photo_id`, at most 255 bytes, no `/` or NUL, unique in the request.
+- **Uploads:** multipart, field `files` only; any other field is a 422. Each file must be a shrunk copy (`api/shrunk_jpeg.py`): at most 1.5 MiB, 1,470,000–1,530,000 pixels, and only the JPEG segments a decoder needs, with nothing after the image (no EXIF, XMP, ICC, IPTC, comments or JFIF thumbnail). One bad file fails the request (422 `not_shrunk`, `photo_ids` naming them) and nothing is stored. Over 32 MB is a 413.
+- **Time:** 85 s per request; each Gemini attempt times out at 45 s, and a retry runs only if a full attempt still fits.
+- **Errors:** `{"detail": {"code", "message"}}`: `bad_request`, `not_shrunk` (422); `too_large` (413); `deleted` (410); `config`, `internal`, `delete_failed` (500); `gemini_failed` (502); `sweep_failed` (503); `deadline` (504); `store_full` (507).
+- **Every response** has `Cache-Control: no-store`. Logs carry status, code, counts and timings only.
+
 ---
 
 ## 7. Image Handling Rules
@@ -586,10 +603,18 @@ These rules apply in every phase and cannot be relaxed:
 
 1. **No persistence.** Images may only exist on disk during the scoring
    pipeline. Delete immediately after use — before the response is sent.
+   **Except Full shoot's shrunk copies** (§6.3; CLAUDE.md privacy rule 6):
+   the phone's 1.5 MP JPEGs, which carry no metadata, kept in
+   `/var/lib/photorank/shoots/` (directories 0700, files 0600, named by a
+   hash of their IDs, never a filename) until `DELETE /shoot/{id}` or the
+   hourly sweep at 6 days 22 hours (`deploy/README.md`). Nothing else is
+   stored with them, and no endpoint returns them.
 2. **No logging of image content.** Do not log filenames, file sizes, EXIF
    data, or any metadata that could identify a photo or its subject.
 3. **No caching.** Do not cache image data, scores, or any derivative in
-   a database, file system, or in-memory store between requests.
+   a database, file system, or in-memory store between requests. The only
+   exception is Full shoot's shrunk copies (rule 1). Scores, notes and
+   results are never stored, there or anywhere.
 4. **Temp directory only.** In Phase 2+, uploaded files go to a
    `tempfile.mkdtemp()` directory, not the project tree.
 5. **EXIF stripping.** Strip EXIF before sending to Gemini. Phone photos
@@ -605,6 +630,8 @@ These rules apply in every phase and cannot be relaxed:
 | `GEMINI_MODEL`    | No  | Model name (default: `gemini-3.8-flash`) |
 | `GEMINI_THINKING_LEVEL` | No | Thinking level for scoring calls (default: `low`; see §4) |
 | `MAX_CONCURRENCY` | No  | Max concurrent Gemini batch calls (default: `4`; see §4) |
+| `STATE_DIRECTORY` | Set by systemd | `StateDirectory=photorank` sets it to `/var/lib/photorank`; Full shoot's store is its `shoots/` subdirectory (§6.3). Never set it by hand. |
+| `PHOTORANK_SHOOT_STORE` | No | Overrides the store's directory, for tests and a test instance. Its parent must exist. |
 
 Loaded via `python-dotenv` from `.env` in the project root. Never hardcoded,
 never committed. `.env` is in `.gitignore`.

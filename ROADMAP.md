@@ -217,7 +217,7 @@ and gates). The old Phase B and C are merged into this one; merge and split
 are out of scope. Each step is one PR with a gate checked on the phone.
 
 - [x] **B0** Top-10 labeller: `label_shoot.py --key`, Top 10 mode, `top10` in the answer key. *Built 2026-11-29; gate: the owner's Wat Arun top 10, committed.*
-- [ ] **B1** Pi storage of shrunk copies (7 days), the set endpoint, the sweep timer
+- [ ] **B1** Pi storage of shrunk copies (under 7 days), the set endpoint, the sweep timer. *Built 2026-11-29 (`api/shoot.py`, `api/shoot_store.py`, `api/shrunk_jpeg.py`, `deploy/`); pre-merge smoke test 16/16. Waiting for the owner's OK to merge, then the gate: Quick pick on the phone, `/shoot/limits` through Access, and `scripts/smoke_shoot.py --sweep timer` on the live store.*
 - [ ] **B2** Phone: prepare, group, upload loop (resume, Access expiry, no reload mid-run)
 - [ ] **B3** Final round and the small-shoot path
 - [ ] **B4** Review screen and dial

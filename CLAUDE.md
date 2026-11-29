@@ -69,8 +69,16 @@ it did. Never show only a final number.
   top 2), downloaded as a zip of originals. The Pi keeps shrunk copies for 7
   days (privacy rule 6). **B0 built** (2026-11-29): the labeller starts from an
   existing key (`--key`) and marks a top 10 across the shoot (`top10` in the
-  key). Its gate is the owner's Wat Arun top 10. **Next: B1** (Pi storage, the
-  set endpoint, the sweep timer). Nothing on the phone or the API is built yet.
+  key). Its gate is the owner's Wat Arun top 10. **B1 built** (2026-11-29,
+  waiting for the owner's OK to merge): `api/shoot.py` serves
+  `POST /shoot/{id}/sets/{set}`, `DELETE /shoot/{id}` and `GET /shoot/limits`;
+  `api/shoot_store.py` keeps the copies in `/var/lib/photorank/shoots/` and
+  sweeps them; `api/shrunk_jpeg.py` refuses any upload that isn't a 1.5 MP
+  JPEG with no metadata; `deploy/` has the unit files and the sweep timer
+  (`deploy/README.md`). Found in B1: Chrome's canvas JPEG embeds an sRGB ICC
+  profile, so the phone must strip its output (B2); Gemini enforces the
+  per-attempt timeout as the request deadline, minimum 10 s. **Next: B2**
+  (the phone). Nothing on the phone is built yet.
 
 ---
 
@@ -85,7 +93,7 @@ it did. Never show only a final number.
 | Technical scoring | OpenCV (Haar cascade) | Local, free, deterministic, fast on Pi — MediaPipe removed (no ARM64 wheels) |
 | Semantic scoring | Gemini 3.8 Flash (thinking `low`) | Near-free, reliable JSON output, strong at semantic tasks |
 | Ranking | Python weighted scoring | Simple, auditable, swappable profiles |
-| Storage | None (ephemeral) | Privacy requirement — photos deleted immediately post-scoring |
+| Storage | None for Quick pick; Full shoot keeps shrunk copies under 7 days (`/var/lib/photorank/shoots/`) | Privacy requirement — Quick pick's photos are deleted immediately post-scoring; Full shoot's final round needs the copies (rule 6) |
 | Secrets | `.env` + python-dotenv | Standard, never committed |
 
 ---
@@ -202,6 +210,7 @@ photorank/
 ├── scripts/
 │   ├── eval_shoot.py       ← shoot-mode evaluation against an answer key
 │   ├── label_shoot.py      ← builds a page for correcting proposed sets into an answer key
+│   ├── smoke_shoot.py      ← Full shoot B1 smoke test against the Pi (real Gemini; stores, re-sends, deletes, sweeps)
 │   └── labeller/           ← that page's template, CSS, UI (app.js) and logic (core.js, tested under Node)
 ├── eval/                   ← committed answer keys (filenames only); see eval/README.md
 ├── tests/                  ← pytest suite + fixtures/grouping_golden.json + e2e/ (headless-Chromium driver)
@@ -209,7 +218,11 @@ photorank/
 ├── input/                  ← drop test photos here; contents git-ignored
 ├── output/                 ← ranked results written here; contents git-ignored
 ├── api/
-│   └── main.py             ← Phase 2 — FastAPI wrapper (complete)
+│   ├── main.py             ← Phase 2 — FastAPI wrapper (complete)
+│   ├── shoot.py            ← Full shoot routes, /shoot/... (V2-PLAN §10)
+│   ├── shoot_store.py      ← Full shoot's photo store and sweep (standard library only; the timer runs it)
+│   └── shrunk_jpeg.py      ← is an upload a 1.5 MP JPEG with no metadata? (the Pi's allowlist)
+├── deploy/                 ← systemd units: photorank.service, photorank-sweep.{service,timer}; README.md
 └── frontend/               ← Phase 3 — React + Vite mobile PWA (built)
     ├── index.html          ← entry: viewport, fonts, manifest, theme-color
     ├── vite.config.js
@@ -306,7 +319,15 @@ PYTHONPATH=. ./venv/bin/python scripts/eval_shoot.py \
 # test (tests/test_results_photos_e2e.py) also needs `cd frontend && npm install`
 # and Chromium (`npx playwright install chromium`); it skips without them.
 PYTHONPATH=. ./venv/bin/pytest -q
-./venv/bin/ruff check core/group.py core/shoot.py scripts tests
+./venv/bin/ruff check core/group.py core/shoot.py api/shoot.py api/shoot_store.py api/shrunk_jpeg.py scripts tests
+
+# Full shoot's store on the Pi: counts only (shoots, photos, bytes, ages, last sweep)
+PYTHONPATH=. ./venv/bin/python -m api.shoot_store status
+
+# Full shoot smoke test (B1 gate): Wat Arun's first 3 sets against the live API
+# and store, then waits for the hourly sweep timer. Makes 5 Gemini calls.
+PYTHONPATH=. ./venv/bin/python scripts/smoke_shoot.py \
+  --input input/wat_arun --key eval/wat_arun/answer_key.json --sweep timer
 ```
 
 ---
@@ -580,8 +601,9 @@ These cannot be relaxed for any reason:
      it is in. The Pi rejects any upload that isn't one (pixel and byte
      limits, and an allowlist of JPEG segments that leaves no room for
      metadata).
-   - **The Pi keeps those shrunk copies, and nothing else, for at most 7
-     days** from the shoot's first upload; a systemd timer then deletes them.
+   - **The Pi keeps those shrunk copies, and nothing else, for under 7
+     days** from the shoot's first upload: an hourly systemd timer deletes
+     them at 6 days 22 hours (`deploy/README.md`).
      "New shoot" deletes them at once (`DELETE /shoot/{id}`). They live in
      `/var/lib/photorank/shoots/` (directory 0700, files 0600), named by a
      hash, never by filename. No scores, notes, filenames or metadata are
@@ -626,15 +648,21 @@ tests and lint pass. There is no CI, so run them on the branch first:
    `git tag pre-pr-<number> && git push origin pre-pr-<number>`
 2. Merge the PR, then `git pull --ff-only`.
 3. `cd frontend && npm ci && npm run build` (this rebuilds `frontend/dist`, which is live at once).
-4. `sudo systemctl restart photorank.service`
-5. Check `curl -s http://127.0.0.1:8007/health` reports `"status":"ok"`, then
+4. If `deploy/` changed, install the units first (`deploy/README.md`).
+5. `sudo systemctl restart photorank.service`
+6. Check `curl -s http://127.0.0.1:8007/health` reports `"status":"ok"`, then
    smoke-test what changed against `127.0.0.1:8007`.
+
+Claude has no passwordless sudo for PhotoRank on this Pi (checked
+2026-11-29), so the owner runs the `sudo` steps.
 
 **Rollback (one command):**
 ```bash
 cd ~/projects/photorank && git checkout pre-pr-<number> && (cd frontend && npm ci && npm run build) && sudo systemctl restart photorank.service
 ```
 `git checkout main` with the same build and restart rolls forward again.
+Rolling back past B1 also needs the sweep timer disabled and the store emptied
+(`deploy/README.md`, "Roll back past B1").
 
 **Always end by telling the owner exactly what to check on their phone.**
 
@@ -667,6 +695,11 @@ cd ~/projects/photorank && git checkout pre-pr-<number> && (cd frontend && npm c
 - `scripts/label_shoot.py` — labelling page builder (`--key` starts from an existing key, `key_start()`); page logic in `scripts/labeller/core.js`, whose `validateKey()` mirrors `eval_shoot.py:resolve_key()`, `top10` included (tests check both agree)
 - `scripts/eval_shoot.py:resolve_top10()` — a key's top 10 as full photo ids, or None; `TOP10_SIZE` is 10
 - `api/main.py:rank_endpoint()` — FastAPI POST /rank handler; saves uploads, auto-detects mode, calls ingest → score → rank, cleans up
+- `api/shoot.py:score_set()` — POST /shoot/{id}/sets/{set}: sweep if due, parse (capped while streaming), validate, store, score in place, rank
+- `api/shoot.py:_score()` — maps scoring failures to codes (504 deadline, 502 gemini_failed, 410 deleted, 500); never logs a message, only type and line
+- `api/shoot_store.py:store_photos()` / `delete_shoot()` / `sweep()` — the store; every change under one `flock`; `EXPIRE_AFTER_S` (6 d 22 h), `STORE_VERSION`
+- `api/shrunk_jpeg.py:problem()` — why an upload isn't a shrunk copy (size, segment allowlist, decode, 1.5 MP ± 2%), or None
+- `core/score_vision.py:GeminiTimeout` / `MIN_ATTEMPT_S` — per-attempt timeout and request budget (`attempt_timeout_s`, `deadline`); unset for /rank and the CLI
 - `api/main.py:_photo_ids()` — photo_id per upload: the filename exactly as sent; only a missing or repeated name changes
 - `api/main.py:_auto_detect_mode()` — 'burst' if ≤6 photos all have capture times within 10 s, else 'set'; each time comes from the `capture_times` field, else the file's EXIF (Exif IFD, via `core/group.py:read_capture_time`)
 - `api/main.py:_sent_capture_times()` — parses the PWA's `capture_times` field; anything malformed is ignored (→ set mode)
