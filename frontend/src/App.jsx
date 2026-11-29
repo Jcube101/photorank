@@ -10,6 +10,7 @@ import ResultsScreen from "./screens/ResultsScreen.jsx";
 import MessageScreen from "./components/MessageScreen.jsx";
 import { usePwaInstall } from "./usePwaInstall.js";
 import { newerBuildDeployed } from "./lib/freshness.js";
+import { LOST_ACCESS_MESSAGE } from "./lib/unprepared.js";
 
 // Session continuity: Android can kill the PWA process during a tab switch,
 // which would otherwise drop the user back to the upload screen. We stash the
@@ -63,6 +64,9 @@ export default function App() {
   // line (components/PrepDetails.jsx). In memory only, like the originals.
   const [prepDetails, setPrepDetails] = useState(null);
   const [error, setError] = useState(null);
+  // Photos picked again from the error screen ("Pick photos again"): the
+  // upload screen opens with them selected. Cleared by every reset.
+  const [repicked, setRepicked] = useState(null);
 
   const online = useOnline();
   const install = usePwaInstall();
@@ -104,6 +108,7 @@ export default function App() {
     setResult(null);
     setFiles([]);
     setError(null);
+    setRepicked(null);
     setScreen("upload");
     try {
       sessionStorage.removeItem(RESULT_KEY);
@@ -142,20 +147,32 @@ export default function App() {
   const handleError = useCallback((err) => {
     const offline = err?.kind === "offline";
     const unprepared = err?.kind === "unprepared";
+    // Android took back access to the picked photos. "Try again" with the
+    // same File objects fails the same way, so the button picks them again.
+    const lost = unprepared && err.lostAccess === true;
     setError({
       eyebrow: offline ? "Offline" : unprepared ? "Couldn't prepare" : "Couldn't rank",
       title: offline
         ? "You're offline."
-        : unprepared
-          ? "Not enough photos to rank."
-          : "Something went wrong.",
-      body:
-        err?.message ||
-        "Something went wrong while ranking. Please try again.",
+        : lost
+          ? "Couldn't read these photos."
+          : unprepared
+            ? "Not enough photos to rank."
+            : "Something went wrong.",
+      body: lost
+        ? LOST_ACCESS_MESSAGE
+        : err?.message || "Something went wrong while ranking. Please try again.",
       details: unprepared ? err.details ?? null : null,
+      pickAgain: lost,
     });
     setScreen("error");
   }, []);
+
+  // "Pick photos again": back to the upload screen with the new pick selected.
+  const handleRepicked = useCallback((picked) => {
+    reset();
+    setRepicked(picked);
+  }, [reset]);
 
   const installSlot =
     install.canPrompt && screen === "upload" ? (
@@ -190,8 +207,9 @@ export default function App() {
         title={error.title}
         body={error.body}
         details={error.details}
-        actionLabel="Try again"
+        actionLabel={error.pickAgain ? "Pick photos again" : "Try again"}
         onAction={reset}
+        onPick={error.pickAgain ? handleRepicked : undefined}
       />
     );
   } else {
@@ -201,6 +219,7 @@ export default function App() {
         setProfile={setProfile}
         onStart={handleStart}
         onPickedChange={(n) => (pickedRef.current = n)}
+        initialFiles={repicked}
         installSlot={installSlot}
         offline={!online}
       />

@@ -43,7 +43,27 @@ const browsers = [
   m.browserSummary({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1" }),
   m.browserSummary({}),
 ];
-console.log(JSON.stringify({ described, sizes, detail, untyped, browsers }));
+const notReadable = new DOMException("The requested file could not be read.", "NotReadableError");
+const stale = (name) => ({ name, type: "image/jpeg", size: 2048, failures: [
+  { stage: "Read capture time (first 128 KB)", error: notReadable },
+  { stage: "Decode (createImageBitmap)", error: errors.dom },
+  { stage: "Read the file", error: notReadable },
+] });
+const heic = { name: "IMG_1.HEIC", type: "image/heic", size: 4096, failures: [
+  { stage: "Decode (createImageBitmap)", error: errors.dom }, { stage: "Strip metadata", error: errors.reason }] };
+const lost = {
+  allStale: m.lostAccess([stale("a.jpg"), stale("b.jpg")]),
+  oneHeic: m.lostAccess([stale("a.jpg"), heic]),
+  none: m.lostAccess([]),
+  missing: m.lostAccess(null),
+  noFailures: m.lostAccess([{ name: "x", failures: [] }]),
+  nameOnly: m.lostAccess([{ name: "x", failures: [{ stage: "Read the file", error: errors.nameOnly }] }]),
+  stringError: m.lostAccess([{ name: "x", failures: [{ stage: "Read the file", error: "NotReadableError" }] }]),
+};
+const twice = m.prepDetailList([stale("1000332265.jpg"), heic, stale("1000332265.jpg"),
+  { name: "1000332265.jpg", type: "image/jpeg", size: 2048, failures: [{ stage: "Strip metadata", error: "truncated" }] }]);
+console.log(JSON.stringify({ described, sizes, detail, untyped, browsers, lost, twice,
+  message: m.LOST_ACCESS_MESSAGE }));
 """
 
 
@@ -90,4 +110,24 @@ def test_the_browser_line(js):
         "Chrome 142 · Android",
         "Safari 17 · iOS",
         "Unknown browser",
+    ]
+
+
+def test_lost_access_is_every_unprepared_photo_unreadable(js):
+    assert js["lost"] == {
+        "allStale": True,
+        "oneHeic": False,          # a photo that failed for another reason: the usual message
+        "none": False, "missing": False, "noFailures": False,
+        "nameOnly": True,          # only the error's name matters
+        "stringError": False,      # a reason string isn't a browser error
+    }
+    assert js["message"] == "Android lost access to these photos — pick them again."
+
+
+def test_details_list_each_photo_once_with_each_step_once(js):
+    names = [p["name"] for p in js["twice"]]
+    assert names == ["1000332265.jpg", "IMG_1.HEIC"]
+    first = js["twice"][0]
+    assert [s["stage"] for s in first["steps"]] == [
+        "Read capture time (first 128 KB)", "Decode (createImageBitmap)", "Read the file", "Strip metadata",
     ]

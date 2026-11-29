@@ -323,4 +323,16 @@ A threshold tuned on one camera, scene or resolution misfires on the next.
 
 ---
 
+**Discovery:** Chrome's canvas JPEG is not metadata-free: `canvas.toBlob("image/jpeg")` embeds a 472-byte ICC profile (APP2, Google's generic "sRGB", 2016), found in headless Chromium while building Full shoot's upload check (B1). Run through the phone's own `stripJpeg.js`, the copy passes and its pixels are identical. Google's deadline for a Gemini call is also stricter than google-genai's docs suggest: the client sends its timeout to Google as the request's deadline (`X-Server-Timeout`), Google refuses one under 10 s (400 `INVALID_ARGUMENT`), and an attempt past it returns 504 `DEADLINE_EXCEEDED` just before the timeout.
+**Impact:** The Pi keeps its strict allowlist, and Full shoot's phone strips every canvas output before storing or sending it (V2-PLAN §9.2, `tests/test_shoot_canvas_jpeg_e2e.py`). The shoot API's per-attempt timeout is a hard cap enforced by Google, and no attempt starts with under 10 s left (`core/score_vision.py:MIN_ATTEMPT_S`).
+**Date:** 2026-11-29
+
+---
+
+**Discovery:** Android can take back the app's access to photos it picked. On the owner's phone, after a failed prepare, every read of the picked photos failed with `NotReadableError` ("could not be read, typically due to permission problems that have occurred after a reference to a file was acquired"), and the decoders failed too, in their own words. Picking the same photos again worked. The Details list also showed one photo, 1000332265.jpg, twice; the code names each photo once, so the cause wasn't found.
+**Impact:** When every photo that couldn't be prepared failed with a `NotReadableError`, the error screen says "Android lost access to these photos — pick them again." and its button opens the photo picker instead of trying again (`lib/unprepared.js:lostAccess`). The Details list merges entries by photo and each failed stage appears once. Full shoot must expect the same thing for photos still to prepare and for originals not yet copied (V2-PLAN §9.8).
+**Date:** 2026-11-29
+
+---
+
 *Add new entries above this line as discoveries are made.*

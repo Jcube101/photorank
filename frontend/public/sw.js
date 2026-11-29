@@ -6,7 +6,8 @@
  * JS/CSS, icons, fonts) is cached, which lets the upload screen open offline.
  */
 
-const CACHE = "photorank-shell-v1";
+// v2: v1 could have saved an API response as the offline shell (below).
+const CACHE = "photorank-shell-v2";
 const SHELL = [
   "/",
   "/index.html",
@@ -57,13 +58,22 @@ self.addEventListener("fetch", (event) => {
   // Never cache the scoring API.
   if (url.hostname.endsWith("job-joseph.com")) return;
 
+  // Never handle an API path, on any host, even when it is opened as a page
+  // (typing /shoot/limits in the address bar): the network answers it, or
+  // the browser says it is offline. It is never the app shell.
+  if (isApiPath(url.pathname)) return;
+
   // Navigations: network-first, fall back to the cached shell when offline.
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put("/index.html", copy));
+          // Only a real page becomes the offline shell: never an error, a
+          // redirect, or JSON.
+          if (res.ok && (res.headers.get("content-type") ?? "").includes("text/html")) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put("/index.html", copy));
+          }
           return res;
         })
         .catch(() =>
@@ -109,3 +119,8 @@ self.addEventListener("fetch", (event) => {
     ),
   );
 });
+
+// The API's routes (api/main.py, api/shoot.py, SPECS §6).
+function isApiPath(path) {
+  return path === "/rank" || path === "/health" || path === "/robots.txt" || path.startsWith("/shoot/");
+}

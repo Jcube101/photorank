@@ -6,10 +6,8 @@ import {
   PROFILES,
   MIN_FILES,
   MAX_FILES,
-  ACCEPTED_MIME,
 } from "../config.js";
-
-const ACCEPT_ATTR = ACCEPTED_MIME.join(",") + ",.heic,.heif";
+import { ACCEPT_ATTR, acceptedPhotos } from "../lib/pickedPhotos.js";
 
 function validate(files) {
   if (files.length === 0) return null; // nothing chosen yet — no error
@@ -19,9 +17,11 @@ function validate(files) {
 }
 
 export default function UploadScreen({
-  profile, setProfile, onStart, onPickedChange, installSlot, offline,
+  profile, setProfile, onStart, onPickedChange, installSlot, offline, initialFiles,
 }) {
-  const [files, setFiles] = useState([]);
+  // `initialFiles`: photos just picked again from the error screen's
+  // "Pick photos again" (App.jsx), so they show as selected.
+  const [files, setFiles] = useState(() => initialFiles ?? []);
   const [dragging, setDragging] = useState(false);
   const [previews, setPreviews] = useState([]); // object URLs for the summary
   const fileRef = useRef(null);
@@ -43,11 +43,7 @@ export default function UploadScreen({
   const canRank = files.length >= MIN_FILES && files.length <= MAX_FILES;
 
   function pick(list) {
-    const arr = Array.from(list).filter((f) => {
-      // Accept by MIME when present, else by extension (HEIC often has empty type).
-      if (f.type && ACCEPTED_MIME.includes(f.type)) return true;
-      return /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
-    });
+    const arr = acceptedPhotos(list);
     if (arr.length) setFiles(arr);
   }
 

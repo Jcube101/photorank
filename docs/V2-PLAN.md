@@ -712,6 +712,14 @@ tab, or the sign-in tab (§9.8), never sends the same sets twice.
 - *To test it on the phone:* mid-run, open `https://photorank.job-joseph.com/cdn-cgi/access/logout` in a browser tab, then go back to the app.
 - Quick pick's `rankPhotos` gets the same detection through the shared helper. v1 is otherwise unchanged.
 
+**Photos Android stops letting the app read.**
+- Android can take back the app's read access to a picked photo. Every read of its `File` then fails with `NotReadableError`, and the decoders fail too, because they get no bytes. Seen in Quick pick on the owner's phone on 2026-11-29, after a failed prepare; a fresh pick of the same photos worked (LEARNINGS 2026-11-29). Trying again with the same `File` objects never helps.
+- Quick pick now tells it apart: when every photo that couldn't be prepared failed with a `NotReadableError`, it says "Android lost access to these photos — pick them again." and the button opens the picker (`lib/unprepared.js:lostAccess`).
+- **Full shoot must handle it in two places:**
+  - *Preparing.* A photo whose reads fail with `NotReadableError` is not "couldn't prepare": the run pauses and asks for a re-pick, matched by `(name, size, lastModified)`, as resume does after a kill (§9.5). Only those photos are prepared again.
+  - *Copying an original into the shortlist* (§9.5). The copy is made when the photo joins, so a handle can be stale by then: when the dial widens or a photo is starred, maybe days later. A copy that fails with `NotReadableError` gets the same prompt as after a kill: "Re-select your photos to add the originals". An original already copied is a Blob in IndexedDB and can't go stale.
+- The Details log lists each photo once, with each failed stage once (`lib/unprepared.js:prepDetailList`).
+
 **Auto-update never reloads during a run.**
 - `src/lib/freshness.js` reloads only on the upload screen with nothing picked. Phase B adds a third condition: no run in progress (preparing, a set or final request outstanding, or a set still to send). A finished shoot kept for the week doesn't block updates, or a deploy could wait 7 days. Reloading during a run would drop the in-memory file handles. After a reload, a photo starred later whose original wasn't copied asks for a re-pick (§9.5).
 - Shoot-mode code is never loaded with `import()`. A deploy rebuilds `frontend/dist`, which deletes the old build's chunks, and the SPA fallback answers a missing chunk with `index.html`, so a lazy load mid-run would fail. Shoot mode ships in the entry bundle.
@@ -1056,10 +1064,14 @@ owner suggested.
   2. **Chrome's canvas JPEG fails the allowlist as it comes:** it embeds a 472-byte sRGB ICC profile (APP2). Stripped with the phone's own `stripJpeg.js` it passes, with identical pixels, so B2 strips every canvas output (§9.2).
   3. Before merging, `scripts/smoke_shoot.py` passed 16 of 16 checks against the branch on port 8017 with a scratch store and real Gemini (Wat Arun's first 3 sets: 4, 5 and 4 photos, Gemini 5.7–8.2 s, requests 8–12 s, three in flight). After deploying it runs against the live store with `--sweep timer` for the gate.
   4. The expiry is 6 days 22 hours, not 7 days, so no copy is on disk at 7 days with an hourly sweep (§9.4).
+- **Gate, 2026-11-29**, after the owner installed the units (with `PrivateTmp=true`, PR #31):
+  1. Passed: Quick pick ranks fresh photos on the phone.
+  2. Passed on the laptop through Access (`"sweep_ok": true`). On the phone the address had a space after the slash (`/%20shoot/limits` in the log), which the server answers with the app shell like any unknown path; to be opened again.
+  3. Passed: `scripts/smoke_shoot.py --sweep timer` on the live store, 16 of 16 checks. The three sets took 5.5–5.8 s of Gemini each, the files were 0600 in 0700 directories with hashed names, and the timer's first run (16:00:01) deleted the back-dated shoot. No log line names a photo.
 
 #### B2: Phone prepare, group and upload loop
 
-- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, stripping the canvas output, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; the 7-day clear, and New shoot's `DELETE` with `pending_delete`; the format version and its "saved by an older version · Start new" screen (§9.5); the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
+- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, stripping the canvas output, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; re-picks when Android has taken back access (`NotReadableError`, §9.8); the 7-day clear, and New shoot's `DELETE` with `pending_delete`; the format version and its "saved by an older version · Start new" screen (§9.5); the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
 - **Gate (phone, with Wat Arun's 187 originals):**
   1. Pick all 187, in two picks if one isn't enough. Preparing finishes without a crash and the screen stays on.
   2. "Found 35 sets", with the same boundaries as the CLI (`core/group.py`), shown on a debug line.
@@ -1088,7 +1100,7 @@ owner suggested.
 
 #### B5: Output
 
-- **Builds:** originals copied as they join the shortlist, the re-select prompt, the zip writer, and Share (§9.5, §9.7).
+- **Builds:** originals copied as they join the shortlist, the re-select prompt (also when a copy fails with `NotReadableError`, §9.8), the zip writer, and Share (§9.5, §9.7).
 - **Gate (phone):**
   1. Download the top-10 zip and open it in Files: 10 originals named `01_…` to `10_…`, at full resolution, with their EXIF.
   2. Star a photo, kill the app, reopen it: the zip still has every shortlisted original.

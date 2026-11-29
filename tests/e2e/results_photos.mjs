@@ -14,7 +14,13 @@
 // `unreadable: [names]` makes those picked files unreadable, as a file the
 // browser can no longer read is: every read of it fails (its bytes, a slice,
 // createImageBitmap, an <img> of its object URL), with the errors Chrome gives.
-// Other files read normally.
+// Other files read normally. Only the File objects of the first pick are
+// unreadable: a later pick of the same photos reads normally, as on a phone,
+// where picking again gives the app access again.
+//
+// `repick: true`: if the message screen shows, tap its button, expect the
+// photo picker, pick the same files again, and rank them. Reports the button's
+// label and the upload screen's count, then the results, as `repick`.
 //
 // For a message screen and for the results notice it reports the "Details"
 // line (components/PrepDetails.jsx): closed at first, then opened with a tap.
@@ -68,7 +74,18 @@ if (spec.unreadable?.length) {
   await context.addInitScript((names) => {
     const bad = new WeakSet(); // blobs sliced from an unreadable file
     const badUrls = new Set(); // object URLs of unreadable files
-    const isBad = (b) => bad.has(b) || (b instanceof File && names.includes(b.name));
+    // Files the page gets once the driver says a new pick has started.
+    const fresh = new WeakSet();
+    const files = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files");
+    Object.defineProperty(HTMLInputElement.prototype, "files", {
+      ...files,
+      get() {
+        const list = files.get.call(this);
+        if (window.__freshPick && list) for (const f of list) fresh.add(f);
+        return list;
+      },
+    });
+    const isBad = (b) => bad.has(b) || (b instanceof File && names.includes(b.name) && !fresh.has(b));
     const slice = Blob.prototype.slice;
     Blob.prototype.slice = function (...args) {
       const part = slice.apply(this, args);
@@ -246,6 +263,27 @@ await page.setInputFiles(
 );
 await page.getByRole("button", { name: `Rank ${spec.files.length} photos` }).click();
 const fresh = await readResults();
+if (fresh.message && spec.repick) {
+  const action = page.locator(".ms-actions button");
+  const label = (await action.textContent()).trim();
+  await page.evaluate(() => { window.__freshPick = true; });
+  const chooser = await Promise.all([page.waitForEvent("filechooser", { timeout: 10_000 }), action.click()])
+    .then(([c]) => c, () => null);
+  let repick = { label, picker: chooser !== null };
+  if (chooser) {
+    await chooser.setFiles(spec.files.map((f) => ({
+      name: f.name, mimeType: f.type ?? "image/jpeg", buffer: fs.readFileSync(f.path),
+    })));
+    await page.waitForSelector(".upload-screen .selected-count");
+    repick.selected = await page.locator(".upload-screen .selected-count").textContent();
+    const before = rankRequests;
+    await page.getByRole("button", { name: `Rank ${spec.files.length} photos` }).click();
+    repick = { ...repick, result: await readResults(), rankRequests: rankRequests - before };
+  }
+  console.log(JSON.stringify({ mode, response, rankRequests, rankForms, fresh, repick, switcher: null, restored: null, errors }));
+  await browser.close();
+  process.exit(0);
+}
 if (fresh.message) {
   console.log(JSON.stringify({ mode, response, rankRequests, rankForms, fresh, switcher: null, restored: null, errors }));
   await browser.close();

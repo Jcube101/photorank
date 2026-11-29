@@ -4,7 +4,7 @@
 // failure seen only on a phone can be read off its screen, without USB
 // debugging. It stays on the phone: nothing here is sent, logged or stored.
 
-import { browserSummary, prepDetail } from "../lib/unprepared.js";
+import { browserSummary, prepDetailList } from "../lib/unprepared.js";
 
 /** @param {{photos: Array<{name, type, size, failures}>|null}} props */
 export default function PrepDetails({ photos }) {
@@ -13,7 +13,7 @@ export default function PrepDetails({ photos }) {
     <details className="prep-details">
       <summary>Details</summary>
       <div className="pd-body">
-        {photos.map(prepDetail).map((p, k) => (
+        {prepDetailList(photos).map((p, k) => (
           <div className="pd-photo" key={k}>
             <div className="pd-name">{p.name}</div>
             <div className="pd-file">{p.file}</div>

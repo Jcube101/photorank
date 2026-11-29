@@ -70,7 +70,7 @@ it did. Never show only a final number.
   days (privacy rule 6). **B0 built** (2026-11-29): the labeller starts from an
   existing key (`--key`) and marks a top 10 across the shoot (`top10` in the
   key). Gate passed 2026-11-29: the key has the owner's Wat Arun top 10.
-  **B1 merged** (2026-11-29, PR #29; gate pending): `api/shoot.py` serves
+  **B1 merged** (2026-11-29, PR #29; gate: live smoke 16/16 and the timer's sweep passed, `/shoot/limits` on the phone to recheck): `api/shoot.py` serves
   `POST /shoot/{id}/sets/{set}`, `DELETE /shoot/{id}` and `GET /shoot/limits`;
   `api/shoot_store.py` keeps the copies in `/var/lib/photorank/shoots/` and
   sweeps them; `api/shrunk_jpeg.py` refuses any upload that isn't a 1.5 MP
@@ -497,7 +497,12 @@ near-black `--ink`, olive `--accent`).
   and on the error screen shows each, in the browser's own words, with the
   file's type and size and the browser version. It is in memory only and never
   sent, logged or stored. Ask the owner for it whenever a photo fails to
-  prepare: USB debugging may be impossible (LEARNINGS 2026-11-28).
+  prepare: USB debugging may be impossible (LEARNINGS 2026-11-28). When every
+  photo that failed did so with a `NotReadableError` (Android took back the
+  app's access; LEARNINGS 2026-11-29), the error screen says "Android lost
+  access to these photos — pick them again." and its button opens the photo
+  picker instead of trying again (`lib/unprepared.js:lostAccess`). Details
+  lists each photo once (`prepDetailList`).
 - **Every picked photo is on screen.** The API returns each upload exactly
   once, in `ranked` or in `left_out` with a reason (`unreadable` or
   `unscorable`; `api/main.py:_left_out`, SPECS §6.1). The results
@@ -537,7 +542,9 @@ near-black `--ink`, olive `--accent`).
   restore; `blob:` previews can't survive the kill, so a restored screen falls
   back to gradient placeholders and disables "Save winner".
 - **PWA:** `public/manifest.webmanifest` + `public/sw.js` (offline app shell;
-  **never caches `/rank`**). The manifest link must keep
+  **never caches `/rank`**, and never handles an API path, `/rank`, `/health`
+  or `/shoot/…`, even opened as a page; only a real HTML page is saved as the
+  offline shell, `tests/test_service_worker_e2e.py`). The manifest link must keep
   `crossorigin="use-credentials"`: Cloudflare Access guards every path, and a
   manifest fetched without cookies gets the Access login page, so Chrome says
   "This app cannot be installed" (`tests/test_pwa_install.py`; LEARNINGS
