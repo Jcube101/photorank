@@ -70,15 +70,21 @@ it did. Never show only a final number.
   days (privacy rule 6). **B0 built** (2026-11-29): the labeller starts from an
   existing key (`--key`) and marks a top 10 across the shoot (`top10` in the
   key). Gate passed 2026-11-29: the key has the owner's Wat Arun top 10.
-  **B1 merged** (2026-11-29, PR #29; gate: live smoke 16/16 and the timer's sweep passed, `/shoot/limits` on the phone to recheck): `api/shoot.py` serves
+  **B1 done** (2026-11-29, PR #29; gate passed: live smoke 16/16, the timer swept a back-dated shoot, `/shoot/limits` on the phone): `api/shoot.py` serves
   `POST /shoot/{id}/sets/{set}`, `DELETE /shoot/{id}` and `GET /shoot/limits`;
   `api/shoot_store.py` keeps the copies in `/var/lib/photorank/shoots/` and
   sweeps them; `api/shrunk_jpeg.py` refuses any upload that isn't a 1.5 MP
   JPEG with no metadata; `deploy/` has the unit files (the API has a private `/tmp`) and the sweep timer
   (`deploy/README.md`). Found in B1: Chrome's canvas JPEG embeds an sRGB ICC
   profile, so the phone must strip its output (B2); Gemini enforces the
-  per-attempt timeout as the request deadline, minimum 10 s. **Next: B2**
-  (the phone). Nothing on the phone is built yet.
+  per-attempt timeout as the request deadline, minimum 10 s. **B2 is split
+  in three** (V2-PLAN §11.2): **B2a built** (2026-11-29, waiting for the
+  owner's OK: new storage on the phone): Full shoot on the phone prepares and
+  groups a shoot with nothing sent (`screens/ShootScreen.jsx`; `lib/group.js`
+  and `lib/fingerprint.js` port `core/group.py`; `lib/shrunkCheck.js` runs the
+  Pi's allowlist on every copy; IndexedDB via `lib/shootStore.js`). On Wat
+  Arun it finds the CLI's 35 sets exactly (`scripts/phone_parity.py`, §12.5).
+  Next: B2b (the set round; sends photos, needs OK), B2c (interruptions).
 
 ---
 
@@ -211,6 +217,7 @@ photorank/
 │   ├── eval_shoot.py       ← shoot-mode evaluation against an answer key
 │   ├── label_shoot.py      ← builds a page for correcting proposed sets into an answer key
 │   ├── smoke_shoot.py      ← Full shoot B1 smoke test against the Pi (real Gemini; stores, re-sends, deletes, sweeps)
+│   ├── phone_parity.py     ← runs a shoot through the real app in headless Chromium; are its sets the CLI's? (§12.5)
 │   └── labeller/           ← that page's template, CSS, UI (app.js) and logic (core.js, tested under Node)
 ├── eval/                   ← committed answer keys (filenames only); see eval/README.md
 ├── tests/                  ← pytest suite + fixtures/grouping_golden.json + e2e/ (headless-Chromium driver)
@@ -249,9 +256,15 @@ photorank/
     │   ├── lib/freshness.js      ← is a newer build deployed? (reload an open PWA safely)
     │   ├── lib/rerank.js         ← client-side profile re-rank (mirrors rank_photos)
     │   ├── lib/uploadNames.js    ← unique upload names (the server echoes them as photo_id)
-    │   ├── lib/captureTime.js    ← EXIF DateTimeOriginal + Orientation from the original file
-    │   ├── screens/              ← UploadScreen, LoadingScreen, ResultsScreen
-    │   └── components/           ← HeroCard, RankCard, LeftOutCard, Photo, PhotoViewer, AxisBar, MessageScreen
+    │   ├── lib/captureTime.js    ← EXIF DateTimeOriginal + Orientation (+ Full shoot: sub-seconds, frame size)
+    │   ├── lib/group.js          ← Full shoot: core/group.py ported (golden fixture, tests/test_group_js.py)
+    │   ├── lib/fingerprint.js    ← Full shoot: dHash + HSV histogram, OpenCV INTER_AREA in float32 (exact on the same pixels)
+    │   ├── lib/shrunkCheck.js    ← Full shoot: the Pi's JPEG allowlist (api/shrunk_jpeg.py) on the phone
+    │   ├── lib/shootPrepare.js   ← Full shoot: one photo: tags, 200 MP guard, fixed 1.5 MP, strip, check, fingerprint, thumbnail
+    │   ├── lib/shootStore.js     ← Full shoot: IndexedDB "photorank-shoot" (shoot, photos, originals, meta)
+    │   ├── lib/shoot.js          ← Full shoot: the shoot record as plain data (picks, resume, versions, sets)
+    │   ├── screens/              ← UploadScreen, LoadingScreen, ResultsScreen, ShootScreen (Full shoot)
+    │   └── components/           ← HeroCard, RankCard, LeftOutCard, Photo, PhotoViewer, AxisBar, MessageScreen, ModeSwitch, ShootDetails, ShootDebug
     └── _design/                  ← archived Claude Design reference (NOT production)
 ```
 
@@ -323,6 +336,10 @@ PYTHONPATH=. ./venv/bin/pytest -q
 
 # Full shoot's store on the Pi: counts only (shoots, photos, bytes, ages, last sweep)
 PYTHONPATH=. ./venv/bin/python -m api.shoot_store status
+
+# Full shoot on the phone vs the CLI (V2-PLAN §12.5): runs a shoot through the
+# real app in headless Chromium; same sets? Prints the boundary fingerprint.
+PYTHONPATH=. ./venv/bin/python scripts/phone_parity.py --input input/wat_arun
 
 # Full shoot smoke test (B1 gate): Wat Arun's first 3 sets against the live API
 # and store, then waits for the hourly sweep timer. Makes 5 Gemini calls.
@@ -556,6 +573,21 @@ near-black `--ink`, olive `--accent`).
   reopening it doesn't reload it: the app also checks for a newer build when it
   comes to the front and when it returns to the upload screen, and reloads where
   nothing is lost (`src/lib/freshness.js`, SPECS §9.6).
+- **Full shoot on the phone (B2a; V2-PLAN §9, §11.2).** The upload screen
+  switches Quick pick | Full shoot (remembered in `localStorage`). Full shoot
+  picks 2–300 JPEGs (more picks add, de-duplicated by name, size and date),
+  prepares each on the phone (`lib/shootPrepare.js`: a fixed 1.5 MP canvas
+  copy, stripped, checked with the Pi's own allowlist, fingerprinted), stores
+  it in IndexedDB with the shoot record in one transaction, then groups the
+  shoot (`lib/group.js`). **Nothing is sent in B2a.** A killed run asks for a
+  re-pick and prepares only the rest; a `NotReadableError` asks for a re-pick
+  too, never "couldn't prepare". A shoot saved by another format or grouping
+  version is never read, only deleted ("saved by an older version · Start
+  new"). The phone keeps a shoot 7 days (cleared at launch and on the upload
+  screen) and New shoot deletes it. Never reload while preparing or with
+  photos picked (`onBusyChange`). A collapsible **Debug** section stays until
+  B6: the gates read the boundary fingerprint, the allowlist result and the
+  timings there.
 - **Deploy (the Pi):** this checkout is the live service and `frontend/dist` is
   served straight from disk, so rebuilding `dist` deploys the frontend at once.
   Build into another `--outDir` to test a branch; rebuild `dist` only from `main`.
@@ -710,6 +742,11 @@ Rolling back past B1 also needs the sweep timer disabled and the store emptied
 - `api/main.py:_photo_ids()` — photo_id per upload: the filename exactly as sent; only a missing or repeated name changes
 - `api/main.py:_auto_detect_mode()` — 'burst' if ≤6 photos all have capture times within 10 s, else 'set'; each time comes from the `capture_times` field, else the file's EXIF (Exif IFD, via `core/group.py:read_capture_time`)
 - `api/main.py:_sent_capture_times()` — parses the PWA's `capture_times` field; anything malformed is ignored (→ set mode)
+- `frontend/src/lib/captureTime.js:readShootTags()` / `captureMs()` — Full shoot: time, sub-seconds, orientation and the SOF frame size from the first 128 KB; the time as `core/group.py` reads it (tested equal)
+- `frontend/src/lib/group.js:groupPhotos()` — the phone's grouping; must reproduce `tests/fixtures/grouping_golden.json` (change with `core/group.py`)
+- `frontend/src/lib/fingerprint.js:fingerprintRgba()` — dHash + histogram from canvas pixels; equal to `core/group.py` on the same pixels
+- `frontend/src/lib/shootPrepare.js:preparePhoto()` — one Full shoot photo, or why not (`lost` = `NotReadableError`: re-pick)
+- `frontend/src/screens/ShootScreen.jsx` — the Full shoot flow: pick, prepare, resume/re-pick, sets, version screen, New shoot
 - `frontend/src/lib/captureTime.js:readPhotoTags()` — DateTimeOriginal and Orientation from the first 128 KB of an original JPEG; reads no other tag
 - `core/ingest.py:apply_orientation()` — turns stored pixels upright for an EXIF orientation (1–8); `ingest(paths, orientations=)` applies it
 - `api/main.py:_sent_orientations()` — parses the PWA's `orientations` field (values 1–8 only; anything else ignored)

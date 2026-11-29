@@ -857,3 +857,41 @@ answer this check from its cached shell.
 
 Previews are in-memory object URLs, revoked on reset. No history, no accounts,
 no persistence — consistent with the Section 7 image-handling rules.
+**Except Full shoot** (§9.8): its shrunk copies are kept in IndexedDB for up
+to 7 days (CLAUDE.md privacy rule 6).
+
+### 9.8 Full shoot on the phone (v2 Phase B, step B2a)
+
+The full design is `docs/V2-PLAN.md` §9; this is the contract the phone keeps.
+
+- **Pick:** 2–300 JPEGs (JPEG by type, or by `.jpg`/`.jpeg` when the picker
+  gives no type), in as many picks as needed. A repeat, by `(name, size,
+  lastModified)`, is skipped; a non-JPEG is listed as left out. Upload names
+  come from `lib/uploadNames.js` and never change once given.
+- **Room:** before preparing, `navigator.storage.estimate()` must show
+  300 KB a photo plus 20 times the largest original free; then
+  `navigator.storage.persist()` is asked for (a refusal goes to Details).
+- **Prepare** (`lib/shootPrepare.js`), one photo at a time, each stored before
+  the next: the first 128 KB gives `DateTimeOriginal`, `SubSecTimeOriginal`,
+  `Orientation` and the SOF frame size, nothing else; a frame over 200 MP is
+  never decoded ("Too large to prepare on this phone"); over 50 MP decodes
+  straight to 1.5 MP; else a full decode, then an `<img>`. The canvas is
+  `round(w·s) × round(h·s)` with `s = √(1,500,000 / (w·h))`, smoothing
+  "high", JPEG quality 0.85, then `stripJpegMetadata()`, then the Pi's own
+  allowlist (`lib/shrunkCheck.js`, identical reasons to `api/shrunk_jpeg.py`).
+  A copy that fails is never stored. A `NotReadableError` means Android took
+  back access: the run pauses for a re-pick.
+- **Stored** (IndexedDB `photorank-shoot` v1): `shoot`/"current" (the record,
+  `lib/shoot.js`) and `photos` keyed by upload name: the shrunk JPEG, a 320 px
+  thumbnail, width, height, bytes, `captured_at_ms`, `time_source`, `dhash`,
+  `hist`, the segment summary, the decoder and the prepare time. Nothing else:
+  no other EXIF value and no original.
+- **Group:** `lib/group.js` on the stored features, after every photo is
+  prepared; sets are `s01`, `s02`, ... in shooting order.
+- **Versions:** a stored shoot whose `format_version` or `grouping_version`
+  differs from the build's is never read: "This shoot was saved by an older
+  (newer) version · Start new" deletes it.
+- **Lifetime:** cleared once `created_at` is 7 days old, checked at launch and
+  on the upload screen; New shoot deletes it at once.
+- **Nothing is sent** in B2a: no request but the app's own files
+  (`tests/test_full_shoot_e2e.py`).

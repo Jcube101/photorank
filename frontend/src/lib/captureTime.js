@@ -14,12 +14,21 @@
 // Only the first 128 KB is read (V2-PLAN §5.1): APP1/EXIF sits at the start of
 // a JPEG, so the rest of a 10 MB photo never enters memory. JPEG only; HEIC and
 // anything unreadable return null, and the server then falls back to set mode.
+//
+// Full shoot (readShootTags) reads two more values, and keeps them on the
+// phone: SubSecTimeOriginal (0x9291, in the Exif IFD), so frames shot within
+// one second are ordered and spaced as the CLI spaces them, and the frame size
+// from the JPEG's own frame header (SOFn, not EXIF), for the 200 MP guard
+// (V2-PLAN §9.2). Still never the GPS pointer, nor any other tag.
 
 const SLICE_BYTES = 131072;
 const TAG_EXIF_IFD = 0x8769;
 const TAG_DATETIME_ORIGINAL = 0x9003;
 const TYPE_ASCII = 2;
 const EXIF_TIME = /^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}$/;
+
+const TAG_SUBSEC_ORIGINAL = 0x9291;
+const SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 
 const TAG_ORIENTATION = 0x0112;
 const TYPE_SHORT = 3;
@@ -50,32 +59,101 @@ export async function readCaptureTime(file) {
 /** {time, orientation} from the start of a JPEG. Never throws. */
 export function parsePhotoTags(view) {
   try {
-    return findInJpeg(view) ?? NONE;
+    const { exif } = scanJpeg(view, false);
+    return exif ? { time: exif.time, orientation: exif.orientation } : NONE;
   } catch {
     return NONE; // truncated or malformed: out-of-range reads throw RangeError
   }
 }
 
-function findInJpeg(view) {
-  if (view.getUint16(0) !== 0xffd8) return null; // not a JPEG (SOI)
+const SHOOT_NONE = Object.freeze({ time: null, subsec: null, orientation: null, frame: null });
+
+/**
+ * Full shoot's tags, from the first 128 KB of the original (V2-PLAN §9.2).
+ * @param {Blob} file
+ * @returns {Promise<{time: string|null, subsec: string|null, orientation: number|null,
+ *   frame: {width: number, height: number}|null, readError?: unknown}>}
+ *   `subsec` is SubSecTimeOriginal's digits ("42" means .42 s). `frame` is the
+ *   stored size from the frame header (before orientation), or null if it
+ *   isn't in the first 128 KB.
+ */
+export async function readShootTags(file) {
+  let buf;
+  try {
+    buf = await file.slice(0, SLICE_BYTES).arrayBuffer();
+  } catch (readError) {
+    return { ...SHOOT_NONE, readError };
+  }
+  return parseShootTags(new DataView(buf));
+}
+
+/** readShootTags() on bytes already read. Never throws. */
+export function parseShootTags(view) {
+  let found = { exif: null, frame: null };
+  try {
+    found = scanJpeg(view, true);
+  } catch {
+    // keep whatever was found before the break
+  }
+  const exif = found.exif ?? {};
+  return {
+    time: exif.time ?? null, subsec: exif.subsec ?? null,
+    orientation: exif.orientation ?? null, frame: found.frame,
+  };
+}
+
+/**
+ * A photo's capture time as the CLI reads it (core/group.py
+ * read_capture_time): {captured_at_ms, time_source}. The time is taken as if
+ * UTC, since only the gaps between frames are used.
+ */
+export function captureMs(time, subsec) {
+  if (!time || !EXIF_TIME.test(time)) return { captured_at_ms: null, time_source: "none" };
+  const [y, mo, d, h, mi, s] = time.split(/[: ]/).map(Number);
+  const ms = Date.UTC(y, mo - 1, d, h, mi, s);
+  const back = new Date(ms);
+  // Date.UTC rolls 2026:02:30 over to March; the CLI refuses it.
+  if (!Number.isFinite(ms) || back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1
+      || back.getUTCDate() !== d || back.getUTCHours() !== h || back.getUTCMinutes() !== mi
+      || back.getUTCSeconds() !== s || y < 1) {
+    return { captured_at_ms: null, time_source: "none" };
+  }
+  if (subsec && /^\d+$/.test(subsec)) {
+    return { captured_at_ms: ms + Number(subsec.padEnd(3, "0").slice(0, 3)), time_source: "exif_subsec" };
+  }
+  return { captured_at_ms: ms, time_source: "exif" };
+}
+
+// Walk the segments: EXIF from APP1, and (for Full shoot) the frame size
+// from the first SOFn. Stops at the image data.
+function scanJpeg(view, withShootTags) {
+  const found = { exif: null, frame: null };
+  if (view.getUint16(0) !== 0xffd8) return found; // not a JPEG (SOI)
   let off = 2;
   while (off + 4 <= view.byteLength) {
-    if (view.getUint8(off) !== 0xff) return null;
+    if (view.getUint8(off) !== 0xff) return found;
     const marker = view.getUint8(off + 1);
     if (marker === 0xff) {
       off += 1; // fill byte
       continue;
     }
-    if (marker === 0xda || marker === 0xd9) return null; // image data / end: no EXIF
+    if (marker === 0xda || marker === 0xd9) return found; // image data / end
     const len = view.getUint16(off + 2);
-    if (len < 2) return null;
+    if (len < 2) return found;
     // APP1 can hold EXIF or XMP; only "Exif\0\0" is EXIF.
-    if (marker === 0xe1 && len >= 8 && isExifHeader(view, off + 4)) {
-      return readTiff(view, off + 10, Math.min(off + 2 + len, view.byteLength));
+    if (!found.exif && marker === 0xe1 && len >= 8 && isExifHeader(view, off + 4)) {
+      found.exif = readTiff(view, off + 10, Math.min(off + 2 + len, view.byteLength), withShootTags);
+      if (!withShootTags) return found;
+    }
+    if (withShootTags && SOF.has(marker) && off + 9 <= view.byteLength) {
+      const height = view.getUint16(off + 5);
+      const width = view.getUint16(off + 7);
+      if (width > 0 && height > 0) found.frame = { width, height };
+      return found;
     }
     off += 2 + len;
   }
-  return null;
+  return found;
 }
 
 function isExifHeader(view, at) {
@@ -83,7 +161,7 @@ function isExifHeader(view, at) {
   return view.getUint32(at) === 0x45786966 && view.getUint16(at + 4) === 0;
 }
 
-function readTiff(view, start, end) {
+function readTiff(view, start, end, withSubsec = false) {
   const order = view.getUint16(start);
   const le = order === 0x4949 ? true : order === 0x4d4d ? false : null; // "II" / "MM"
   if (le === null) return null;
@@ -141,5 +219,27 @@ function readTiff(view, start, end) {
     return EXIF_TIME.test(text) ? text : null;
   });
 
-  return { time, orientation };
+  if (!withSubsec) return { time, orientation };
+
+  // SubSecTimeOriginal: ASCII digits, inline when 4 bytes or fewer.
+  const subsec = attempt(() => {
+    const pointer = entryFor(ifd0, TAG_EXIF_IFD);
+    if (pointer === null) return null;
+    const entry = entryFor(u32(pointer + 8), TAG_SUBSEC_ORIGINAL);
+    if (entry === null || u16(entry + 2) !== TYPE_ASCII) return null;
+    const length = u32(entry + 4);
+    if (length < 1 || length > 32) return null;
+    const at = length > 4 ? u32(entry + 8) : entry + 8;
+    let text = "";
+    for (let i = 0; i < length; i++) {
+      if (at + i >= size) return null;
+      const c = view.getUint8(start + at + i);
+      if (c === 0) break;
+      text += String.fromCharCode(c);
+    }
+    text = text.trim();
+    return /^\d+$/.test(text) ? text : null;
+  });
+
+  return { time, orientation, subsec };
 }

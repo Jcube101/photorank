@@ -8,6 +8,11 @@ import UploadScreen from "./screens/UploadScreen.jsx";
 import LoadingScreen from "./screens/LoadingScreen.jsx";
 import ResultsScreen from "./screens/ResultsScreen.jsx";
 import MessageScreen from "./components/MessageScreen.jsx";
+import ShootScreen from "./screens/ShootScreen.jsx";
+import ModeSwitch from "./components/ModeSwitch.jsx";
+import { SHOOT } from "./config.js";
+import { clearIfExpired, loadShoot } from "./lib/shootStore.js";
+import { counts } from "./lib/shoot.js";
 import { usePwaInstall } from "./usePwaInstall.js";
 import { newerBuildDeployed } from "./lib/freshness.js";
 import { LOST_ACCESS_MESSAGE } from "./lib/unprepared.js";
@@ -19,6 +24,17 @@ import { LOST_ACCESS_MESSAGE } from "./lib/unprepared.js";
 // stored — never pixel data. Image previews are blob: URLs that cannot survive
 // the kill, so a restored screen falls back to gradient placeholders.
 const RESULT_KEY = "photorank_last_result";
+
+// Quick pick or Full shoot, remembered on this phone (a convenience only).
+const MODE_KEY = "photorank_mode";
+
+function loadMode() {
+  try {
+    return localStorage.getItem(MODE_KEY) === "shoot" ? "shoot" : "quick";
+  } catch {
+    return "quick";
+  }
+}
 
 function loadStoredResult() {
   try {
@@ -71,6 +87,18 @@ export default function App() {
   const online = useOnline();
   const install = usePwaInstall();
 
+  const [mode, setModeState] = useState(loadMode);
+  const setMode = useCallback((next) => {
+    setModeState(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch {
+      // ignore: storage may be unavailable
+    }
+  }, []);
+  // A Full shoot stored on this phone, offered on the Quick pick screen.
+  const [storedShoot, setStoredShoot] = useState(null);
+
   // Pick up a new deploy. Android keeps an installed PWA alive in memory, so
   // reopening it doesn't reload it (lib/freshness.js). When the app comes back
   // to the front, or returns to the upload screen, check whether a newer build
@@ -94,6 +122,24 @@ export default function App() {
   useEffect(() => {
     if (screen === "upload") reloadIfStale();
   }, [screen, reloadIfStale]);
+
+  // A Full shoot is kept for 7 days (V2-PLAN §9.5): cleared at launch and
+  // whenever the app returns to the upload screen, never mid-screen.
+  useEffect(() => {
+    if (screen !== "upload") return undefined;
+    let alive = true;
+    clearIfExpired(Date.now(), SHOOT.RETENTION_MS)
+      .then(() => loadShoot())
+      .then((s) => alive && setStoredShoot(s))
+      .catch(() => alive && setStoredShoot(null));
+    return () => {
+      alive = false;
+    };
+  }, [screen, mode]);
+
+  const onBusyChange = useCallback((n) => {
+    pickedRef.current = n;
+  }, []);
 
   // Release any previews we still hold before replacing/clearing them.
   const revokePreviews = useCallback((map) => {
@@ -212,7 +258,15 @@ export default function App() {
         onPick={error.pickAgain ? handleRepicked : undefined}
       />
     );
+  } else if (mode === "shoot") {
+    body = (
+      <ShootScreen
+        modeSwitch={<ModeSwitch mode={mode} onChange={setMode} />}
+        onBusyChange={onBusyChange}
+      />
+    );
   } else {
+    const c = storedShoot ? counts(storedShoot) : null;
     body = (
       <UploadScreen
         profile={profile}
@@ -222,6 +276,17 @@ export default function App() {
         initialFiles={repicked}
         installSlot={installSlot}
         offline={!online}
+        modeSwitch={<ModeSwitch mode={mode} onChange={setMode} />}
+        shootCard={storedShoot && (
+          <button type="button" className="shoot-card" onClick={() => setMode("shoot")}>
+            <span>
+              Your shoot from{" "}
+              {new Date(storedShoot.created_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+              {" · "}{c.jpegs} photos
+            </span>
+            <span className="shoot-card-open">Open</span>
+          </button>
+        )}
       />
     );
   }

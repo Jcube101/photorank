@@ -105,3 +105,20 @@ export function axisLabel(key) {
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
     .join(" ");
 }
+
+// Full shoot (docs/V2-PLAN.md §9). The limits the Pi enforces must match
+// GET /shoot/limits (§10.6): TARGET_PIXELS, its tolerance and the file cap
+// live in lib/shrunkCheck.js, beside the check that uses them.
+export const SHOOT = Object.freeze({
+  MIN_PHOTOS: 2,
+  MAX_PHOTOS: 300,
+  SMALL_SHOOT_MAX: 40, // a shoot this small skips the set round (B3)
+  JPEG_QUALITY: 0.85,
+  GUARD_PIXELS: 200_000_000, // larger frames are never decoded (§9.2)
+  RESIZE_DECODE_PIXELS: 50_000_000, // larger frames decode straight to 1.5 MP
+  THUMB_PX: 320, // the thumbnail's long side
+  THUMB_QUALITY: 0.8,
+  RETENTION_MS: 7 * 24 * 60 * 60 * 1000, // the phone keeps a shoot this long (§9.5)
+  BYTES_PER_PHOTO: 300 * 1024, // shrunk copy + thumbnail + state, with room to spare
+  ORIGINALS_RESERVED: 20, // room kept for this many shortlisted originals (B5)
+});
