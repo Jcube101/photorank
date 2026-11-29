@@ -18,6 +18,7 @@ function validate(files) {
 
 export default function UploadScreen({
   profile, setProfile, onStart, onPickedChange, installSlot, offline, initialFiles,
+  modeSwitch, shootCard,
 }) {
   // `initialFiles`: photos just picked again from the error screen's
   // "Pick photos again" (App.jsx), so they show as selected.
@@ -64,6 +65,8 @@ export default function UploadScreen({
             </div>
             <div className="eyebrow">v0.4</div>
           </div>
+          {modeSwitch}
+          {shootCard}
 
           <div className="hero-copy">
             <div className="display hero-title">

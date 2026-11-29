@@ -130,3 +130,100 @@ def phone_tags(tmp_path_factory):
 def test_phone_reads_only_orientation_and_time(phone_tags, name):
     # Exactly these two keys: the reader returns nothing else from EXIF.
     assert phone_tags[name] == TAG_CASES[name][1]
+
+
+# --- Full shoot: sub-second time and frame size, kept on the phone ---------
+
+SHOOT_SCRIPT = """
+const t = await import(process.argv[1]);
+const fs = await import("node:fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const files = {};
+for (const [name, path] of Object.entries(input.files)) {
+  const tags = await t.readShootTags(new Blob([fs.readFileSync(path)]));
+  files[name] = { tags, ms: t.captureMs(tags.time, tags.subsec) };
+}
+const times = input.times.map(([time, subsec]) => t.captureMs(time, subsec));
+console.log(JSON.stringify({ files, times }));
+"""
+
+SHOOT_CASES = {
+    "android_ii": jpeg(dto=TIME, orientation=6),
+    "iphone_mm": jpeg(dto=TIME, orientation=8, byteorder=">", width=400, height=300),
+    "no_orientation": jpeg(dto=TIME, width=1500, height=1000),
+    "gps_pointer_unreadable": jpeg(dto=TIME, gps_pointer=0x7FFFFF00),
+    "no_exif": jpeg(exif=False, width=640, height=480),
+    "exif_past_128kb": jpeg(dto=TIME, pad_kb=140),
+    "progressive": jpeg(dto=TIME, progressive=True, width=500, height=375),
+    "not_a_jpeg": b"\x89PNG\r\n\x1a\n" + b"\0" * 64,
+}
+# (time, subsec) -> what core/group.py would make of it
+TIMES = [(TIME, "42"), (TIME, "5"), (TIME, "345678"), (TIME, ""), (TIME, None), (TIME, "4a"),
+         ("2026:02:30 10:00:00", None), ("0000:00:00 00:00:00", None), ("2024:02:29 23:59:59", "9"),
+         ("2026:05:13 24:00:00", None), (None, "42")]
+
+
+@pytest.fixture(scope="module")
+def shoot_tags(tmp_path_factory):
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    tmp = tmp_path_factory.mktemp("shoot_tags")
+    paths = {}
+    for name, data in SHOOT_CASES.items():
+        paths[name] = str(tmp / f"{name}.jpg")
+        Path(paths[name]).write_bytes(data)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", SHOOT_SCRIPT, READER.as_uri()],
+        input=json.dumps({"files": paths, "times": TIMES}),
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return paths, json.loads(proc.stdout)
+
+
+def test_shoot_tags_are_exactly_four_values(shoot_tags):
+    _, out = shoot_tags
+    for name, got in out["files"].items():
+        assert set(got["tags"]) == {"time", "subsec", "orientation", "frame"}, name
+
+
+def test_shoot_tags_read_subsec_and_the_frame_size(shoot_tags):
+    _, out = shoot_tags
+    f = out["files"]
+    assert f["android_ii"]["tags"] == {"time": TIME, "subsec": "42", "orientation": 6,
+                                       "frame": {"width": 320, "height": 240}}
+    assert f["iphone_mm"]["tags"]["frame"] == {"width": 400, "height": 300}
+    assert f["iphone_mm"]["tags"]["orientation"] == 8
+    assert f["no_orientation"]["tags"]["frame"] == {"width": 1500, "height": 1000}
+    assert f["progressive"]["tags"]["frame"] == {"width": 500, "height": 375}
+    assert f["no_exif"]["tags"] == {"time": None, "subsec": None, "orientation": None,
+                                    "frame": {"width": 640, "height": 480}}
+    # Past the first 128 KB nothing is read: not the time, not the frame.
+    assert f["exif_past_128kb"]["tags"] == {"time": None, "subsec": None, "orientation": None, "frame": None}
+    assert f["not_a_jpeg"]["tags"]["frame"] is None
+
+
+def test_shoot_capture_times_match_the_cli(shoot_tags):
+    paths, out = shoot_tags
+    for name, path in paths.items():
+        ms, source = read_capture_time(path)
+        got = out["files"][name]["ms"]
+        if name == "exif_past_128kb":   # the CLI reads the whole file; the phone only 128 KB
+            assert got == {"captured_at_ms": None, "time_source": "none"}
+            continue
+        assert (got["captured_at_ms"], got["time_source"]) == (ms, source), name
+
+
+def test_capture_ms_parses_as_the_cli_does(shoot_tags):
+    _, out = shoot_tags
+    from datetime import UTC, datetime
+    for (time, subsec), got in zip(TIMES, out["times"], strict=True):
+        try:
+            base = int(datetime.strptime(time, "%Y:%m:%d %H:%M:%S").replace(tzinfo=UTC).timestamp()) * 1000
+        except (TypeError, ValueError):
+            assert got == {"captured_at_ms": None, "time_source": "none"}, time
+            continue
+        if subsec and subsec.isdigit():
+            assert got == {"captured_at_ms": base + int(subsec.ljust(3, "0")[:3]), "time_source": "exif_subsec"}
+        else:
+            assert got == {"captured_at_ms": base, "time_source": "exif"}
