@@ -815,6 +815,7 @@ stack traces are never surfaced:
 | 500 | "Scoring is temporarily unavailable. Please try again in a moment." |
 | 502 | "The scoring engine didn't respond. Please try again in a moment." |
 | network / parse / empty `ranked` | Generic "please try again" message |
+| every photo that couldn't be prepared failed with `NotReadableError` (nothing sent) | "Android lost access to these photos — pick them again." The button, "Pick photos again", opens the photo picker, and the new pick opens on the upload screen. |
 
 ### 9.6 PWA requirements
 
@@ -831,6 +832,9 @@ stack traces are never surfaced:
   so the **upload screen works offline**; an offline banner and the offline
   error state prompt the user to connect to score. **The `/rank` API is never
   cached** (the SW bypasses the `job-joseph.com` host and all non-GET requests).
+  On any host it never handles an API path (`/rank`, `/health`, `/robots.txt`,
+  `/shoot/…`), even opened as a page, and it saves a navigation as the
+  offline shell only if it is a 200 HTML page.
 - **Updates:** the API serves every static file outside `assets/` (`index.html`,
   `sw.js`, manifest, icons) with `Cache-Control: no-cache`, so a new build
   reaches an installed PWA on its next online launch. `assets/` files are

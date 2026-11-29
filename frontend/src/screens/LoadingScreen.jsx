@@ -14,7 +14,7 @@ import { compressImage, STAGES } from "../compress.js";
 import { rankPhotos } from "../api.js";
 import { uploadNames } from "../lib/uploadNames.js";
 import { readPhotoTags } from "../lib/captureTime.js";
-import { tooFewMessage } from "../lib/unprepared.js";
+import { lostAccess, tooFewMessage } from "../lib/unprepared.js";
 
 export default function LoadingScreen({ files, profile, onDone, onError, onBack }) {
   const count = files.length;
@@ -85,6 +85,8 @@ export default function LoadingScreen({ files, profile, onDone, onError, onBack 
           const err = new Error(tooFewMessage(unprepared, compressed.length, MIN_FILES));
           err.kind = "unprepared";
           err.details = prepDetails;
+          // Android took back access to them: only a new pick can help.
+          err.lostAccess = lostAccess(prepDetails);
           throw err;
         }
 

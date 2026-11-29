@@ -130,7 +130,7 @@ def _drive(site: str, tmp_path: Path, monkeypatch, mode: str | None,
            photos: list[tuple[str, bytes]] | None = None, gemini=_fake_gemini,
            breaks: tuple[str, ...] = (), redeploy: Path | None = None,
            viewer: bool = False, unreadable: tuple[str, ...] = (),
-           must_not_send: tuple[str, ...] = ()) -> dict:
+           must_not_send: tuple[str, ...] = (), repick: bool = False) -> dict:
     """
     Upload `photos` [(name, bytes) or (name, bytes, MIME type)] (default: NAMES
     at WIDTHS) and read the results screen. `mode` forces the server's choice; None lets it decide.
@@ -138,7 +138,8 @@ def _drive(site: str, tmp_path: Path, monkeypatch, mode: str | None,
     fail, and `redeploy` (the served dist) deploys a new build while the app
     stays open, and `viewer` drives the full-screen viewer. `unreadable`
     names picked files the browser can't read at all, and `must_not_send` is
-    text each /rank body is checked for (see tests/e2e/results_photos.mjs).
+    text each /rank body is checked for. `repick` taps the message screen's
+    button and picks the same photos again (see tests/e2e/results_photos.mjs).
     """
     if mode is not None:
         monkeypatch.setattr(api, "_auto_detect_mode", lambda *args: mode)
@@ -154,7 +155,7 @@ def _drive(site: str, tmp_path: Path, monkeypatch, mode: str | None,
         ["node", str(DRIVER)], input=json.dumps({"url": site, "files": files, "break": list(breaks),
                           "redeploy": {"dist": str(redeploy)} if redeploy else None,
                           "viewer": viewer, "unreadable": list(unreadable),
-                          "mustNotSend": list(must_not_send)}),
+                          "mustNotSend": list(must_not_send), "repick": repick}),
         capture_output=True, text=True, timeout=180, check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -417,10 +418,10 @@ def test_unreadable_photos_show_each_failed_stage_on_the_message_screen(site, tm
 
     assert out["rankRequests"] == 0  # nothing is sent
     fresh = out["fresh"]
-    assert fresh["message"]["body"] == (
-        f"Couldn't prepare {names[1]}, {names[2]}, {names[3]} and {names[4]} for upload, "
-        "so only 1 photo is left to rank. PhotoRank needs at least 2."
-    )
+    # Every photo it couldn't prepare had become unreadable: the phone says so,
+    # and asks for a new pick (2026-11-29).
+    assert fresh["message"]["title"] == "Couldn't read these photos."
+    assert fresh["message"]["body"] == "Android lost access to these photos — pick them again."
     details = fresh["details"]
     assert details["summary"] == "Details"
     assert details["openAtFirst"] is False and details["opens"] is True
@@ -643,3 +644,29 @@ def test_full_screen_viewer(site, tmp_path, monkeypatch):
     # A result restored from sessionStorage has no photos: nothing opens.
     assert out["restored"]["openers"] == 0
     assert v["restoredOpens"] is False
+
+
+def test_lost_access_asks_for_a_new_pick_and_the_new_pick_ranks(site, tmp_path, monkeypatch):
+    """
+    The owner's phone, 2026-11-29: after a failed prepare, every read of the
+    picked photos failed with NotReadableError, and only picking them again
+    worked. The button now opens the picker instead of trying again, and the
+    new pick (the same photos, new File objects) ranks.
+    """
+    names = [f"10003322{n}.jpg" for n in range(63, 67)]
+    photos = [(name, _jpeg(320 + 16 * i, seed=i)) for i, name in enumerate(names)]
+    out = _drive(site, tmp_path, monkeypatch, "burst", photos, unreadable=tuple(names), repick=True)
+
+    assert out["errors"] == []
+    message = out["fresh"]["message"]
+    assert message["eyebrow"] == "Couldn't prepare"
+    assert message["body"] == "Android lost access to these photos — pick them again."
+    assert [p["name"] for p in out["fresh"]["details"]["photos"]] == names   # each photo once
+
+    repick = out["repick"]
+    assert repick["label"] == "Pick photos again"
+    assert repick["picker"] is True                        # the tap opened the photo picker
+    assert repick["selected"] == "4 photos selected"       # back on the upload screen, selected
+    assert repick["rankRequests"] == 1
+    assert sorted(card["id"] for card in repick["result"]["cards"]) == sorted(names)
+    assert all(card["shows"] == "photo" for card in repick["result"]["cards"])

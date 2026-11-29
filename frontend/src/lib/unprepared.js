@@ -56,6 +56,44 @@ export function prepDetail(photo) {
 }
 
 /**
+ * Every photo's details, each photo once and each failed stage once, in the
+ * order first seen. Entries for the same photo (same upload name) are merged:
+ * the owner's phone once listed 1000332265.jpg twice.
+ * @returns {Array<{name: string, file: string, steps: Array<{stage: string, error: string}>}>}
+ */
+export function prepDetailList(photos) {
+  const byName = new Map();
+  for (const photo of photos ?? []) {
+    const d = prepDetail(photo);
+    const seen = byName.get(d.name);
+    if (seen) seen.steps.push(...d.steps);
+    else byName.set(d.name, d);
+  }
+  for (const d of byName.values()) {
+    d.steps = d.steps.filter(
+      (s, i, all) => all.findIndex((t) => t.stage === s.stage && t.error === s.error) === i,
+    );
+  }
+  return [...byName.values()];
+}
+
+// ── Photos the browser can no longer read ──────────────────────────────────
+// Android gives the app read access to each photo picked, and can take it
+// back (seen 2026-11-29, after a failed prepare). Every read of such a File
+// then fails with NotReadableError, and the decoders fail too, in their own
+// words, because they get no bytes. Trying again with the same File objects
+// can't help: only picking the photos again gives the app access again.
+
+export const LOST_ACCESS_MESSAGE = "Android lost access to these photos — pick them again.";
+
+/** True when every photo that couldn't be prepared failed because the browser
+ *  could no longer read it (a NotReadableError at any stage). */
+export function lostAccess(photos) {
+  return Boolean(photos?.length) && photos.every((p) =>
+    (p.failures ?? []).some((f) => f?.error && typeof f.error === "object" && f.error.name === "NotReadableError"));
+}
+
+/**
  * The browser, e.g. "Chrome 142 · Android · 8 GB memory", from a navigator-like
  * object. The reduced user agent gives only the major version.
  */
