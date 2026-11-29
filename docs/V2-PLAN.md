@@ -463,11 +463,11 @@ capped. Whether Android's picker takes all 187 at once is untested (Q4).
 **2. Prepare, one photo at a time.** This extends `src/compress.js` and
 `src/lib/captureTime.js` (§5):
 - Read the first 128 KB once: `DateTimeOriginal` and `SubSecTimeOriginal`, `Orientation`, and the frame size from the JPEG's SOF header. No other tag, and never the GPS pointer.
-- **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Above 50 MP, or when the frame size can't be read, it is decoded with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`, so the browser can decode straight to the target size where it supports that. A 200 MP phone photo (199.7 MP) is therefore decoded, at the target size. *Confirmed by the owner 2026-11-29.*
+- **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Above 50 MP it is decoded with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`, so the browser can decode straight to the target size where it supports that; the target is for the upright photo, so orientations 5–8 swap its sides (tested at 52 MP with orientation 6). When the frame size can't be read (it isn't in the first 128 KB), the photo is decoded in full, as in Quick pick: resizing needs a target. *Changed in B2a.* A 200 MP phone photo (199.7 MP) is therefore decoded, at the target size. *Confirmed by the owner 2026-11-29.*
 - **Shrink to a fixed 1.5 MP**, up or down: scale = √(1,500,000 ÷ (w × h)), JPEG quality 0.85, about 230 KB (§2). Every photo in a shoot is then scored at the same resolution. That matters because sharpness depends on it: one photo measures 2084 at 0.75 MP and 736 at 6 MP (LEARNINGS 2026-11-27). Quick pick keeps "at most 1.5 MP".
 - **No stripped-original fallback.** If the photo can't be re-encoded, it is left out and named, with each failed stage in Details (§9.8). Quick pick's fallback uploads the original JPEG with its metadata cut out. Here that would put a full-resolution copy on the Pi for 7 days, scored at another resolution (V2-REVIEW J2). So shoot mode never needs the `orientations` field, and never sends it.
 - **Strip the canvas output.** Chrome's canvas JPEG carries a 472-byte ICC profile (APP2, Google's generic "sRGB"), which the Pi's allowlist refuses (§10.1; found in B1 with headless Chromium). Every shrunk copy goes through `stripJpegMetadata()` (`src/lib/stripJpeg.js`) before it is stored or sent. That drops the profile and the JFIF header, and leaves the pixels identical (`tests/test_shoot_canvas_jpeg_e2e.py`).
-- From the same canvas: the 64 × 64 downscale for the dHash and HSV histogram (§7.2), and a 320 px thumbnail for the review screen.
+- From the same canvas: the 64 × 64 downscale for the dHash and HSV histogram (§7.2), and a 320 px thumbnail for the review screen. The canvas draws with `imageSmoothingQuality: "high"`. The 64 × 64 is OpenCV's `INTER_AREA`, ported to JS and computed in float32 as OpenCV does (`lib/fingerprint.js`): on the same pixels it matches `core/group.py` exactly (`tests/test_fingerprint_js.py`). The phone's pixels come from Chrome's decoder and canvas, so §12.5 checks the sets on a real shoot.
 - Store the shrunk JPEG, thumbnail, capture time and its source, and fingerprints on the phone (§9.5) before starting the next photo. Then release the bitmap and the canvas.
 - **Screen wake lock** (`navigator.wakeLock`) from here until the final round returns, taken again whenever the page comes back to the front. If it is refused, the run continues and Details says so.
 - **Originals stay on the phone.** Their `File` handles stay in memory, for the shortlist copies (§9.5).
@@ -1066,22 +1066,45 @@ owner suggested.
   4. The expiry is 6 days 22 hours, not 7 days, so no copy is on disk at 7 days with an hourly sweep (§9.4).
 - **Gate, 2026-11-29**, after the owner installed the units (with `PrivateTmp=true`, PR #31):
   1. Passed: Quick pick ranks fresh photos on the phone.
-  2. Passed on the laptop through Access (`"sweep_ok": true`). On the phone the address had a space after the slash (`/%20shoot/limits` in the log), which the server answers with the app shell like any unknown path; to be opened again.
+  2. Passed on the laptop through Access (`"sweep_ok": true`). On the phone the address had a space after the slash (`/%20shoot/limits` in the log), which the server answers with the app shell like any unknown path. **Passed on the phone 2026-11-29** (`"sweep_ok": true`): B1's gate is closed.
   3. Passed: `scripts/smoke_shoot.py --sweep timer` on the live store, 16 of 16 checks. The three sets took 5.5–5.8 s of Gemini each, the files were 0600 in 0700 directories with hashed names, and the timer's first run (16:00:01) deleted the back-dated shoot. No log line names a photo.
 
 #### B2: Phone prepare, group and upload loop
 
-- **Builds:** the mode switch and additive pick; prepare (tags and frame size, the 200 MP guard, fixed 1.5 MP, stripping the canvas output, fingerprints, thumbnail); `lib/group.js` passing the golden fixture; the IndexedDB store; the set loop (three in flight, retries); a progress screen listing each set's top 3; resume; Access detection and the sign-in tab; the no-reload guard; the Details log; re-picks when Android has taken back access (`NotReadableError`, §9.8); the 7-day clear, and New shoot's `DELETE` with `pending_delete`; the format version and its "saved by an older version · Start new" screen (§9.5); the storage estimate, `persist()` and the wake lock. Until B3, a shoot of 40 photos or fewer stops after grouping and says small shoots come in the next update.
+*Split on 2026-11-29 into three PRs, each with its own gate on the phone (approved by the owner). B2a and B2b each wait for the owner's OK before merging: B2a stores photos on the phone, B2b sends them to the Pi. B2c can merge once its tests pass. A collapsible **Debug** section on the Full shoot screens shows what the gates read off the phone; it stays until B6.*
+
+##### B2a: Prepare and group, on the phone only (nothing is sent)
+
+- **Builds:** the Quick pick | Full shoot switch and additive picks (de-duplicated by `(name, size, lastModified)`; JPEG only, 2–300); prepare (§9.2 step 2: the tags and frame size from the first 128 KB, the 200 MP guard, a fixed 1.5 MP, stripping the canvas output, the Pi's own check on every copy, fingerprints, a thumbnail); `lib/group.js` reproducing the golden fixture; the IndexedDB store (§9.5) with its format version and "This shoot was saved by an older version · Start new"; resume after a kill and a re-pick when Android takes back access (§9.8), both matched by `(name, size, lastModified)`; the Details log; the 7-day clear; New shoot (on the phone only); the room check, `persist()` and the wake lock. It stops after grouping, at "Found 35 sets", with each set's thumbnails.
 - **Gate (phone, with Wat Arun's 187 originals):**
-  1. Pick all 187, in two picks if one isn't enough. Preparing finishes without a crash and the screen stays on.
-  2. "Found 35 sets", with the same boundaries as the CLI (`core/group.py`), shown on a debug line.
-  3. Sets fill in with their top 3. The total time is shown.
-  4. Kill the app while preparing, and again during the set round. It resumes: re-selecting is asked for only while preparing, and no scored set is sent again (I check the Pi's request counts).
-  5. Mid-run, open the Access logout URL in a tab (§9.8). The app says "Sign in again", never offline, and carries on after you sign in.
-  6. I deploy a new build mid-run. The run carries on, and the app updates after **New shoot**.
-  7. **New shoot** empties the phone's storage and the shoot's directory on the Pi.
-  8. I deploy a build with the format version bumped while a shoot is stored. Opening the app shows "This shoot was saved by an older version · Start new", and Start new clears it on the phone and the Pi.
-- **Found out here:** the picker's limit at 187 (Q4); prepare time and memory per photo; IndexedDB quota and write speed with about 45 MB; whether the installed app and a browser tab share the Access cookie; `createImageBitmap` resize support; the 200 MP guard, if the phone can produce such a photo.
+  1. Pick all 187. Preparing finishes without a crash, the screen stays on, and Debug shows the time per photo.
+  2. "Found 35 sets". Debug's boundary fingerprint reads `5ddbdd0f`, the CLI's (§12.5).
+  3. Debug shows "187 of 187 copies pass" the Pi's check, with segments `SOI · DQT×2 · SOF0 · DHT×4 · SOS · EOI`: no APP1 (EXIF), no APP2 (colour profile).
+  4. Kill the app mid-prepare and reopen it: it asks to re-select, and only the unprepared photos are prepared.
+  5. Close and reopen: the shoot opens as it was, and the Quick pick screen offers it. New shoot empties the phone's storage (Debug: stored 0 photos).
+  6. Debug's "Simulate a shoot saved by an older version", then "This shoot was saved by an older version · Start new". *Changed from "I deploy a build with the format version bumped": the live build is only ever built from `main`.*
+- **Found out here:** the picker's limit at 187 (Q4); prepare time per photo on the phone; IndexedDB room and write speed; `createImageBitmap` resize support; whether `persist()` and the wake lock are granted to the installed app.
+- *Built 2026-11-29; waiting for the owner's OK to merge (new storage on the phone).* Before merging, the whole flow ran in headless Chromium on the Pi (`tests/test_full_shoot_e2e.py`): nothing but the app's own files was requested, every stored copy passed `api/shrunk_jpeg.py` with no EXIF and no colour profile, a rotated photo and a 52 MP one came out upright, a killed run prepared only the rest. Wat Arun's 187 originals through the real app gave the CLI's 35 sets exactly (§12.5), at about 0.56 s a photo.
+
+##### B2b: The set round (sends photos to the Pi)
+
+- **Builds:** `shootFetch()` for every Full shoot request, classing an expired sign-in as auth, never offline (§9.8); the `/shoot/limits` pre-flight; the set loop, three in flight, with §10.7's retries; a progress screen with each set's top 3, Retry for a failed set, and the total time; resume of the set round (a scored set is never sent again); New shoot's `DELETE`, with `pending_delete` retried at the next launch. A shoot of 40 photos or fewer still stops after grouping until B3.
+- **Gate (phone):**
+  1. A full Wat Arun run: the sets fill in with their top 3, the total time is shown, "Scored 35 of 35 sets".
+  2. Kill the app during the set round: it resumes without a re-pick, and no scored set is sent twice (I check the Pi's access log).
+  3. Flight mode mid-run: sets retry, then show Retry; Retry works back online.
+  4. New shoot empties the phone and the shoot's directory on the Pi; done offline, it completes at the next launch.
+  5. I dump the JPEG segments of every copy the Pi stored from your run.
+- **Merge:** waits for the owner's OK. Its summary shows exactly what leaves the phone per photo: the multipart part (`name="files"`, `filename=<upload name>`, `Content-Type: image/jpeg`) and the JPEG's segments, with no APP1 and no APP2, from headless Chromium, from B2a's run on the phone, and from the Pi's own check; and that the request has no other field.
+
+##### B2c: Interruptions
+
+- **Builds:** Access expiry mid-run (the "Sign in again" tab, the probe on return to the front, resuming by itself); the Web Lock, so only one tab runs a shoot; no auto-reload while a run is in progress (§9.8).
+- **Gate (phone):**
+  1. Open the Access logout URL mid-run: the app says "Sign in again", never offline, and carries on after sign-in, with nothing sent twice.
+  2. I deploy mid-run: the run carries on, and the app updates after New shoot.
+  3. A second tab opened during a run sends nothing.
+- **Found out here:** whether the installed app and a browser tab share the Access cookie.
 
 #### B3: The final round and the small-shoot path
 
@@ -1221,6 +1244,26 @@ Run the PWA in a debug build on the same 180 files. Export
 decision table on those features and on PIL-extracted features. Pass if the
 boundary sets are identical. If not, the evaluation reports which pairs
 differ and by how much.
+
+**Done in B2a, 2026-11-29: identical.** `scripts/phone_parity.py` runs every
+original through the real app in headless Chromium on the Pi (the phone's
+decode, canvas, fingerprint and grouping code) and compares its stored
+features with the CLI's (`core/group.py` on `ingest()`'s copies). On Wat
+Arun's 187 photos:
+
+| | |
+|---|---|
+| Sets | 35 and 35, identical; no pair decided differently |
+| Boundary fingerprint | `5ddbdd0f` both |
+| Capture times | 187 of 187 equal (all `exif`: the A7 III writes no sub-seconds) |
+| Same photo, phone vs CLI | dHash: 2 bits at most, 0.11 on average (19 photos differ at all); histogram distance: 0.065 at most, 0.023 on average |
+| Same pair, phone vs CLI | dh: 2 at most, 0.18 on average; dc: 0.037 at most, 0.005 on average |
+| Prepare time | 0.56 s a photo median (headless Chromium on the Pi) |
+
+The histograms differ most: Chrome's decoder and canvas resampling are not
+OpenCV's, and the HSV bins are narrow. Both photos of a pair shift together,
+so pair distances move far less. The gate checks the real phone the same way:
+its Debug shows the boundary fingerprint.
 
 ### 12.6 Device metrics (Phase B, step B2's gate, §11.2)
 

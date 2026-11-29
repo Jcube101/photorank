@@ -335,4 +335,10 @@ A threshold tuned on one camera, scene or resolution misfires on the next.
 
 ---
 
+**Discovery:** The phone can find exactly the CLI's sets. Ported to JS in float32, OpenCV's `INTER_AREA` downscale gives the same 64 × 64 pixels as OpenCV, so the phone's dHash and histogram equal `core/group.py`'s on the same pixels. Chrome's pixels are not OpenCV's, though: on Wat Arun the same photo's histogram distance, phone vs CLI, is up to 0.065 (0.023 on average), close to `C_SAME` (0.08), because the HSV bins are narrow and the decoders and resamplers differ. Both photos of a pair shift together, so pair distances move far less (dc 0.037 at most, 0.005 on average; dh 2 bits at most), and all 186 decisions came out the same: 35 sets, identical.
+**Impact:** Full shoot groups on the phone with the CLI's rule and thresholds, unchanged (`GROUPING_VERSION` 2). `scripts/phone_parity.py` re-runs the check on any shoot; the gate compares the real phone's boundary fingerprint (Debug) with the CLI's. A future threshold change should be checked against the phone path too, since `C_SAME` and `C_LOW` sit within a few hundredths of where the two paths can differ.
+**Date:** 2026-11-29
+
+---
+
 *Add new entries above this line as discoveries are made.*
