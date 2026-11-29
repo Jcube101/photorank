@@ -69,8 +69,8 @@ it did. Never show only a final number.
   top 2), downloaded as a zip of originals. The Pi keeps shrunk copies for 7
   days (privacy rule 6). **B0 built** (2026-11-29): the labeller starts from an
   existing key (`--key`) and marks a top 10 across the shoot (`top10` in the
-  key). Its gate is the owner's Wat Arun top 10. **B1 built** (2026-11-29,
-  waiting for the owner's OK to merge): `api/shoot.py` serves
+  key). Gate passed 2026-11-29: the key has the owner's Wat Arun top 10.
+  **B1 merged** (2026-11-29, PR #29; gate pending): `api/shoot.py` serves
   `POST /shoot/{id}/sets/{set}`, `DELETE /shoot/{id}` and `GET /shoot/limits`;
   `api/shoot_store.py` keeps the copies in `/var/lib/photorank/shoots/` and
   sweeps them; `api/shrunk_jpeg.py` refuses any upload that isn't a 1.5 MP

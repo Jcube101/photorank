@@ -34,7 +34,7 @@ that protocol is where most of the correctness problems live. The privacy claim
 | J3 | must-fix | §6.4 / §A.9.2–9.3 | Retry of a failed group contradicts "409 after finalize" |
 | J4 | should-fix | §A.9.8 | Dwell time is the whole scoring phase, not "under a minute" |
 | J5 | should-fix | §A.9.8 | tmpfs is swap-backed on this Pi; photos can reach the SD card |
-| J6 | should-fix | §A.9.8 | Startup sweep of `/tmp/photorank_*` deletes a running CLI's files; `PrivateTmp` is simpler |
+| J6 | should-fix | §A.9.8 | Startup sweep of `/tmp/photorank_*` deletes a running CLI's files; `PrivateTmp` is simpler. **Closed 2026-11-29** (moot) |
 | J7 | should-fix | §A.9.6 | `DELETE` during scoring is undefined; ingest's second temp dir is not tracked |
 | J8 | should-fix | §A.9.2 | Idempotency by `chunk_index` is the wrong key and has a race |
 | J9 | should-fix | §A.9 | Consider a stateless per-group endpoint instead of jobs; decide after Phase A latency data |
@@ -150,6 +150,11 @@ root only. This is a one-line change and can ship before Phase B.
 
 Also confirmed today: the unit runs a single uvicorn worker, so Q10 is
 satisfied. Add `--workers 1` explicitly so that stays true.
+
+**Closed 2026-11-29.** Moot: the live unit has `PrivateTmp=no` (`systemctl show photorank -p PrivateTmp`), and the `/tmp` sweep J6 was about was never built: the jobs design was replaced by one request per set (J9), and B1's sweep touches only `/var/lib/photorank/shoots`, so a CLI run's files can't be swept.
+`PrivateTmp=true` is left as optional hardening for Quick pick's temporary
+files (V2-PLAN §9.12). The unit still runs a single uvicorn worker, which
+Full shoot's in-memory list of deleted shoots relies on (V2-PLAN §10.1).
 
 ### J7 — should-fix — `DELETE` during scoring, and ingest's second copy
 
@@ -428,4 +433,4 @@ Already covered: the jobs protocol (J9, J10) is the largest item. The rest:
 | S1, S3, G6, G7 | Reported by the harness where it has the data; no behaviour change |
 
 All J findings are Phase B and need an owner decision before that phase starts.
-J6 (`PrivateTmp=true`) is independent of v2 and can ship now.
+J6 (`PrivateTmp=true`) is independent of v2 and can ship now. *(Closed 2026-11-29 as moot; see J6.)*

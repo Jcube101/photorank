@@ -585,7 +585,7 @@ only. Quick pick (`POST /rank`) still deletes every photo before it responds.
 | **Disk** | About 230 KB a photo (§2; the largest seen is 570 KB). Wat Arun is about 45 MB; 300 photos, 70–170 MB. Normally one shoot at a time, because "New shoot" deletes the last one. A hard cap, `SHOOT_STORE_MAX_BYTES` = 2 GB, makes uploads fail closed with 507 beyond it. The SD card has 21 GB free (checked 2026-11-29). |
 | **Lifetime** | Deleted by the first sweep after `.created` is **6 days 22 hours** old; nothing extends it. Sweeps run hourly, so no copy is on disk at 7 days, even if one run is missed. *Changed in B1: a sweep at exactly 7 days would leave copies up to an hour past it.* The phone keeps the shoot for 7 days, so it can be reopened without uploading again (§9.5). Deleted earlier by `DELETE /shoot/{id}`, which the phone sends on "New shoot". An upload to a shoot already past 6 days 22 hours deletes it and starts it again, so nothing is added to a shoot that is due to go. |
 | **Sweep** | `photorank-sweep.timer` runs hourly with `Persistent=true`, so a run missed while the Pi was off happens at boot. It starts `photorank-sweep.service`, a oneshot running as the service user, which deletes every shoot whose `.created` is 6 days 22 hours old or more (or which has none, which only a crash mid-create leaves) and any half-written file over an hour old, then stamps `.last_sweep`. It is `python -m api.shoot_store sweep`: standard library only, no `.env`, and it can write only to its state directory. The API runs the same function at startup. Unit files, install and checks: `deploy/` and `deploy/README.md`. |
-| **PrivateTmp** | The store is deliberately **not** in `/tmp`. With `PrivateTmp=true` (V2-REVIEW J6, parked in §9.12), the service gets its own `/tmp`, which systemd wipes on every restart and therefore on every deploy. Every shoot would be lost mid-run, and the separate sweep service couldn't even see it. A `/var/lib` store is unaffected by the setting. Uploads still pass through `/tmp` while one request is parsed, as in v1, and are deleted in its `finally`. |
+| **PrivateTmp** | The store is deliberately **not** in `/tmp`. With `PrivateTmp=true` (optional, §9.12; V2-REVIEW J6 is closed), the service gets its own `/tmp`, which systemd wipes on every restart and therefore on every deploy. Every shoot would be lost mid-run, and the separate sweep service couldn't even see it. A `/var/lib` store is unaffected by the setting. Uploads still pass through `/tmp` while one request is parsed, as in v1, and are deleted in its `finally`. |
 | **If the timer fails** | (1) Startup still sweeps. (2) Every upload request sweeps first when `.last_sweep` is more than an hour old: one directory listing. (3) If a sweep itself fails, uploads fail closed (503 `sweep_failed`), and `GET /shoot/limits` reports `"sweep_ok": false` (also when no sweep has succeeded for 2 hours), which the app shows as "Pi cleanup is failing". A broken timer therefore never keeps photos quietly. To check: `systemctl list-timers photorank-sweep.timer` and `journalctl -u photorank-sweep` (more in `deploy/README.md`). |
 | **Layout version** | `.store_version` holds the store's layout version (`api/shoot_store.py:STORE_VERSION`, now 1). A sweep that finds another value, or shoots with no marker, deletes every stored shoot and writes the current one. The phone then gets 404 `unknown_shoot` from the final round and sends its photos again (§10.4), so the API never misreads files written in an old layout. Bump it with any change to the layout. *Added at the owner's request, 2026-11-29.* |
 | **One change at a time** | Every write, delete and sweep holds an exclusive `flock` on `.lock`, across the API's threads and the sweep service. Files are written to a temporary name and renamed, so a reader never sees half a file. |
@@ -774,7 +774,7 @@ allow the Pi's copies; the wording is proposed with this plan.
 | J2: a group over the chunk cap | One set per request, 1.5 MB per file, and no stripped originals in shoot mode (§9.2). |
 | J3, J4, J8, J10 | Moot: there is no job system. Sending a set again is the retry (§10.2). |
 | J5: swap | The copies are on disk on purpose now (§9.4). Request parsing in `/tmp` is as in v1. |
-| J6: `PrivateTmp` | Parked (§9.12). The store doesn't depend on it (§9.4). |
+| J6: `PrivateTmp` | **Closed 2026-11-29:** the live unit has `PrivateTmp=no` (`systemctl show photorank -p PrivateTmp`), and the `/tmp` sweep J6 was about was never built: the jobs design was replaced by one request per set (J9), and B1's sweep touches only `/var/lib/photorank/shoots` (§9.4). |
 | J7: `DELETE` during scoring, the second copy | A set is scored in place from the store, with no `ingest()` copy. The phone aborts its own requests before it sends `DELETE`, and a deleted shoot refuses writes for an hour (§10.1). Anything left over is swept within 7 days. |
 | J9 | Built: §10. |
 | G4: a forced split can't be merged back | Moot: merge is out of scope. |
@@ -792,7 +792,7 @@ allow the Pi's copies; the wording is proposed with this plan.
 
 ### 9.12 Parked leftovers (not part of Phase B)
 
-- Confirm `PrivateTmp=true` on `photorank.service` (V2-REVIEW J6). The live unit doesn't set it (checked 2026-11-29).
+- Optional hardening, the owner's call: `PrivateTmp=true` (and an explicit `--workers 1`) on `photorank.service`. It would hide Quick pick's temporary files from the Pi's other `jcube` services and remove them if the service crashes. The store doesn't depend on it. J6 itself is closed (§9.10).
 - Q15: does the offline app shell work in production? The service worker skips every request to `job-joseph.com`, which is also the app's own host (Appendix A.10.7).
 - Check Vane (`trade.job-joseph.com`) for the manifest-behind-Access problem: its manifest link may need `crossorigin="use-credentials"` (LEARNINGS 2026-11-28).
 
@@ -1041,7 +1041,7 @@ owner suggested.
 
 - **Builds:** `label_shoot.py --key`, the Top 10 mode, the default pick for a one-photo set; `top10` in the key format, `resolve_key()` and `validateKey()`; tests; `eval/README.md` (§9.9).
 - **Gate:** Wat Arun's key gains your `top10`, exported from the labeller and committed. Checked in the labeller page; nothing changes on the phone or the Pi.
-- *Built 2026-11-29. A key's sets, picks, `acceptable` near-ties and top 10 survive a re-export unchanged (tested). The gate is yours.*
+- *Built 2026-11-29. A key's sets, picks, `acceptable` near-ties and top 10 survive a re-export unchanged (tested).* **Gate passed 2026-11-29:** the owner's top 10 is in `eval/wat_arun/answer_key.json`, which gained only `top10` (sets and picks unchanged).
 
 #### B1: Pi storage, the set endpoint and the sweep timer
 
@@ -1051,7 +1051,7 @@ owner suggested.
   2. `https://photorank.job-joseph.com/shoot/limits` opens and shows `"sweep_ok": true`. This proves Access and routing.
   3. I run a smoke script against the Pi with Wat Arun's first 3 sets and report: each set's top 3; the files in `/var/lib/photorank/shoots/` (mode 0600, hashed names, valid JPEGs with no metadata); a set sent twice leaving the same files; a `DELETE` leaving nothing; a back-dated `.created` swept by the timer.
 - **Found out here:** whether google-genai's timeout behaves as expected; whether Chrome's canvas JPEGs pass the allowlist (tested with headless Chromium's output).
-- *Built 2026-11-29; waiting for the owner's OK to merge (it changes how photos are stored).* Found:
+- *Built 2026-11-29; approved by the owner and merged (PR #29), keeping the 6 d 22 h expiry. Gate pending: the unit install, the phone checks and the live smoke test.* Found:
   1. **The timeout works as a hard cap,** enforced by Google: google-genai sends it as the request's deadline, an attempt past it returns 504 `DEADLINE_EXCEEDED` just before it, and Google refuses a deadline under 10 s (§10.1).
   2. **Chrome's canvas JPEG fails the allowlist as it comes:** it embeds a 472-byte sRGB ICC profile (APP2). Stripped with the phone's own `stripJpeg.js` it passes, with identical pixels, so B2 strips every canvas output (§9.2).
   3. Before merging, `scripts/smoke_shoot.py` passed 16 of 16 checks against the branch on port 8017 with a scratch store and real Gemini (Wat Arun's first 3 sets: 4, 5 and 4 photos, Gemini 5.7–8.2 s, requests 8–12 s, three in flight). After deploying it runs against the live store with `--sweep timer` for the gate.
