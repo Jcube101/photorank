@@ -865,22 +865,38 @@ to 7 days (CLAUDE.md privacy rule 6).
 The full design is `docs/V2-PLAN.md` §9; this is the contract the phone keeps.
 
 - **Pick:** 2–300 JPEGs (JPEG by type, or by `.jpg`/`.jpeg` when the picker
-  gives no type), in as many picks as needed. A repeat, by `(name, size,
-  lastModified)`, is skipped; a non-JPEG is listed as left out. Upload names
-  come from `lib/uploadNames.js` and never change once given.
+  gives no type), in as many picks as needed. A repeat, by `(name, size)`
+  (`lib/shoot.js:fileKey`; not `lastModified`, which Android's picker can
+  change from pick to pick), is skipped; a non-JPEG is listed as left out.
+  Upload names come from `lib/uploadNames.js` and never change once given.
 - **Room:** before preparing, `navigator.storage.estimate()` must show
   300 KB a photo plus 20 times the largest original free; then
   `navigator.storage.persist()` is asked for (a refusal goes to Details).
 - **Prepare** (`lib/shootPrepare.js`), one photo at a time, each stored before
   the next: the first 128 KB gives `DateTimeOriginal`, `SubSecTimeOriginal`,
-  `Orientation` and the SOF frame size, nothing else; a frame over 200 MP is
-  never decoded ("Too large to prepare on this phone"); over 50 MP decodes
-  straight to 1.5 MP; else a full decode, then an `<img>`. The canvas is
+  `Orientation` and the SOF frame size, nothing else (an SOF past 128 KB is
+  found by reading only segment markers and lengths); a frame over 200 MP is
+  never decoded ("Too large to prepare on this phone"); any other known frame
+  decodes straight to its 1.5 MP size (`createImageBitmap` resize, upright),
+  and only if that fails, up to 50 MP, a full decode, then an `<img>`; no
+  frame size, a full decode. No photo is started while the page is hidden;
+  the wake lock is taken again after any drop. The canvas is
   `round(w·s) × round(h·s)` with `s = √(1,500,000 / (w·h))`, smoothing
   "high", JPEG quality 0.85, then `stripJpegMetadata()`, then the Pi's own
   allowlist (`lib/shrunkCheck.js`, identical reasons to `api/shrunk_jpeg.py`).
   A copy that fails is never stored. A `NotReadableError` means Android took
   back access: the run pauses for a re-pick.
+- **Re-pick** (after a kill, lost access, or photos not picked again): the
+  screen shows how many are prepared; a pick is matched by `(name, size)` and
+  the screen says how many it matched, how many are ready and how many still
+  to prepare weren't picked; nothing starts until "Continue preparing".
+  The shoot's `stats` keep, for the Debug section only, each re-pick's counts
+  (`repicks`: picked, matched, how many came back with a new date, not in the
+  shoot), each stop (`stops`: photos prepared, on screen or in the
+  background, whether Chrome discarded the page) and how often a run paused
+  off screen (`paused`). Where the page last was during a run is one word and
+  a time in `localStorage` (`photorank_shoot_seen`, `lib/lastSeen.js`),
+  nothing about any photo.
 - **Stored** (IndexedDB `photorank-shoot` v1): `shoot`/"current" (the record,
   `lib/shoot.js`) and `photos` keyed by upload name: the shrunk JPEG, a 320 px
   thumbnail, width, height, bytes, `captured_at_ms`, `time_source`, `dhash`,

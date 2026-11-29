@@ -78,8 +78,10 @@ it did. Never show only a final number.
   (`deploy/README.md`). Found in B1: Chrome's canvas JPEG embeds an sRGB ICC
   profile, so the phone must strip its output (B2); Gemini enforces the
   per-attempt timeout as the request deadline, minimum 10 s. **B2 is split
-  in three** (V2-PLAN §11.2): **B2a built** (2026-11-29, waiting for the
-  owner's OK: new storage on the phone): Full shoot on the phone prepares and
+  in three** (V2-PLAN §11.2): **B2a merged** (2026-11-30, PR #33; the gate's
+  first try on the phone passed items 1–3 but found resume unusable and two
+  runs stopped off screen, so a follow-up PR fixes them first, waiting for the
+  owner's OK; LEARNINGS 2026-11-30): Full shoot on the phone prepares and
   groups a shoot with nothing sent (`screens/ShootScreen.jsx`; `lib/group.js`
   and `lib/fingerprint.js` port `core/group.py`; `lib/shrunkCheck.js` runs the
   Pi's allowlist on every copy; IndexedDB via `lib/shootStore.js`). On Wat
@@ -262,6 +264,7 @@ photorank/
     │   ├── lib/shrunkCheck.js    ← Full shoot: the Pi's JPEG allowlist (api/shrunk_jpeg.py) on the phone
     │   ├── lib/shootPrepare.js   ← Full shoot: one photo: tags, 200 MP guard, fixed 1.5 MP, strip, check, fingerprint, thumbnail
     │   ├── lib/shootStore.js     ← Full shoot: IndexedDB "photorank-shoot" (shoot, photos, originals, meta)
+    │   ├── lib/lastSeen.js       ← Full shoot: one word in localStorage, was a run on screen when it stopped? (Debug "Stops")
     │   ├── lib/shoot.js          ← Full shoot: the shoot record as plain data (picks, resume, versions, sets)
     │   ├── screens/              ← UploadScreen, LoadingScreen, ResultsScreen, ShootScreen (Full shoot)
     │   └── components/           ← HeroCard, RankCard, LeftOutCard, Photo, PhotoViewer, AxisBar, MessageScreen, ModeSwitch, ShootDetails, ShootDebug
@@ -575,17 +578,24 @@ near-black `--ink`, olive `--accent`).
   nothing is lost (`src/lib/freshness.js`, SPECS §9.6).
 - **Full shoot on the phone (B2a; V2-PLAN §9, §11.2).** The upload screen
   switches Quick pick | Full shoot (remembered in `localStorage`). Full shoot
-  picks 2–300 JPEGs (more picks add, de-duplicated by name, size and date),
+  picks 2–300 JPEGs (more picks add, de-duplicated by name and size, never
+  the date: Android's picker changes it),
   prepares each on the phone (`lib/shootPrepare.js`: a fixed 1.5 MP canvas
   copy, stripped, checked with the Pi's own allowlist, fingerprinted), stores
   it in IndexedDB with the shoot record in one transaction, then groups the
-  shoot (`lib/group.js`). **Nothing is sent in B2a.** A killed run asks for a
-  re-pick and prepares only the rest; a `NotReadableError` asks for a re-pick
-  too, never "couldn't prepare". A shoot saved by another format or grouping
+  shoot (`lib/group.js`). **Nothing is sent in B2a.** Every photo decodes
+  straight to 1.5 MP; no photo is started while the app is off screen, and
+  the wake lock is taken again after any drop. A killed run says how many are
+  prepared, matches a re-pick by name and size, says what it matched, and
+  waits for "Continue preparing", which prepares only the rest; a
+  `NotReadableError` asks for a re-pick too, never "couldn't prepare". Debug
+  records each stop (on screen or in the background, `lib/lastSeen.js`),
+  pause and re-pick. The boundary fingerprint hashes set sizes and capture
+  times, never names (Android renames photos). A shoot saved by another format or grouping
   version is never read, only deleted ("saved by an older version · Start
   new"). The phone keeps a shoot 7 days (cleared at launch and on the upload
-  screen) and New shoot deletes it. Never reload while preparing or with
-  photos picked (`onBusyChange`). A collapsible **Debug** section stays until
+  screen) and New shoot deletes it. Never reload while preparing, with
+  photos picked, or with photos picked again (`onBusyChange`). A collapsible **Debug** section stays until
   B6: the gates read the boundary fingerprint, the allowlist result and the
   timings there.
 - **Deploy (the Pi):** this checkout is the live service and `frontend/dist` is
@@ -742,7 +752,8 @@ Rolling back past B1 also needs the sweep timer disabled and the store emptied
 - `api/main.py:_photo_ids()` — photo_id per upload: the filename exactly as sent; only a missing or repeated name changes
 - `api/main.py:_auto_detect_mode()` — 'burst' if ≤6 photos all have capture times within 10 s, else 'set'; each time comes from the `capture_times` field, else the file's EXIF (Exif IFD, via `core/group.py:read_capture_time`)
 - `api/main.py:_sent_capture_times()` — parses the PWA's `capture_times` field; anything malformed is ignored (→ set mode)
-- `frontend/src/lib/captureTime.js:readShootTags()` / `captureMs()` — Full shoot: time, sub-seconds, orientation and the SOF frame size from the first 128 KB; the time as `core/group.py` reads it (tested equal)
+- `frontend/src/lib/captureTime.js:readShootTags()` / `captureMs()` — Full shoot: time, sub-seconds, orientation and the SOF frame size from the first 128 KB (an SOF further in: `frameAfter()` hops segment headers only); the time as `core/group.py` reads it (tested equal)
+- `frontend/src/lib/shoot.js:fileKey()` / `matchRepick()` / `resumeState()` — a picked photo's identity is `(name, size)`, never the date; what a re-pick matched; where a paused run stands
 - `frontend/src/lib/group.js:groupPhotos()` — the phone's grouping; must reproduce `tests/fixtures/grouping_golden.json` (change with `core/group.py`)
 - `frontend/src/lib/fingerprint.js:fingerprintRgba()` — dHash + histogram from canvas pixels; equal to `core/group.py` on the same pixels
 - `frontend/src/lib/shootPrepare.js:preparePhoto()` — one Full shoot photo, or why not (`lost` = `NotReadableError`: re-pick)

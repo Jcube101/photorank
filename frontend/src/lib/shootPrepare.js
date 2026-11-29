@@ -1,12 +1,16 @@
 // Prepare one Full shoot photo on the phone (docs/V2-PLAN.md §9.2 step 2).
 //
 //   1. Read the first 128 KB once: capture time (+ sub-second), orientation,
-//      frame size (lib/captureTime.js readShootTags). Nothing else, never GPS.
+//      frame size (lib/captureTime.js readShootTags; past 128 KB, only segment
+//      headers until the frame header). Nothing else, never GPS.
 //   2. 200 MP guard: a bigger frame is never decoded (it could take the tab
-//      down). Above 50 MP it decodes straight to 1.5 MP (createImageBitmap
-//      resize). Otherwise a full decode, then an <img> if that fails.
+//      down). With the frame size known, decode straight to 1.5 MP
+//      (createImageBitmap resize): a 24 MP photo decoded in full is a 96 MB
+//      bitmap, and on a phone that memory is what gets the app killed
+//      (LEARNINGS 2026-11-30). Only if that fails, and only up to 50 MP, a
+//      full decode, then an <img>. With no frame size, a full decode.
 //   3. Shrink to a fixed 1.5 MP (scale up or down), high-quality smoothing,
-//      JPEG quality 0.85.
+//      JPEG quality 0.85. A direct decode is already that size.
 //   4. Strip the canvas output (lib/stripJpeg.js): Chrome embeds an sRGB ICC
 //      profile, which the Pi refuses (LEARNINGS 2026-11-29). Then run the Pi's
 //      own check on it (lib/shrunkCheck.js).
@@ -81,7 +85,7 @@ export async function preparePhoto(file, uploadName) {
 
   let canvas = null;
   try {
-    const [w, h] = targetSize(source.width, source.height);
+    const [w, h] = source.decoder === "resize" ? [source.width, source.height] : targetSize(source.width, source.height);
     canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
@@ -190,17 +194,22 @@ async function thumbnail(canvas, w, h) {
  * EXIF orientation).
  */
 async function decode(file, tags, framePixels, fail) {
-  if (framePixels !== null && framePixels > SHOOT.RESIZE_DECODE_PIXELS) {
+  if (framePixels !== null) {
     // Decode straight to 1.5 MP. The target is for the upright image, so a
     // rotated photo (orientation 5-8) swaps the frame's sides.
     const turned = tags.orientation >= 5 && tags.orientation <= 8;
     const [w, h] = targetSize(...(turned ? [tags.frame.height, tags.frame.width] : [tags.frame.width, tags.frame.height]));
     try {
       const bitmap = await createImageBitmap(file, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
-      return { image: bitmap, width: bitmap.width, height: bitmap.height, release: () => bitmap.close?.(), decoder: "resize" };
+      if (bitmap.width === w && bitmap.height === h) {
+        return { image: bitmap, width: w, height: h, release: () => bitmap.close?.(), decoder: "resize" };
+      }
+      bitmap.close?.();
+      throw new Error(`decoded at ${bitmap.width}×${bitmap.height}, not ${w}×${h}`);
     } catch (error) {
       fail(SHOOT_STAGES.resized, error);
-      return null; // never fall back to a full decode of a frame this big
+      if (isLost(error)) return null;
+      if (framePixels > SHOOT.FULL_DECODE_MAX_PIXELS) return null; // never decode a frame this big in full
     }
   }
   try {

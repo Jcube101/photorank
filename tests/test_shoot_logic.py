@@ -23,12 +23,17 @@ const first = s.addPicks([], a);
 const second = s.addPicks(first.files, [f("DSC2.JPG", 200, 2), f("DSC1.JPG", 999, 9), f("x.jpeg", 5, 5, "")]);
 const shoot = s.newShoot(second.files, 1000, "ab".repeat(16));
 shoot.files[0].status = "prepared";
-const repick = s.matchRepick(shoot, [f("DSC1.JPG", 100, 1), f("DSC2.JPG", 200, 2), f("other.jpg", 1, 1), f("DSC2.JPG", 200, 2)]);
+// The re-pick gives DSC2 a new date, as Android's picker does: still the same photo.
+const repick = s.matchRepick(shoot, [f("DSC1.JPG", 100, 1), f("DSC2.JPG", 200, 77), f("other.jpg", 1, 1), f("DSC2.JPG", 200, 2)]);
+const resume = s.resumeState(shoot, (name) => repick.handles.has(name));
+// A pick with every date new still de-duplicates against the earlier one.
+const again = s.addPicks(first.files, [f("DSC1.JPG", 100, 50), f("DSC2.JPG", 200, 51)]);
 const grouping = { groups: [
   { photo_ids: ["a", "b"], boundary_before: { reason: "start" } },
   { photo_ids: ["c"], boundary_before: { reason: "time_gap", dt_s: 142.3 } },
   { photo_ids: ["d", "e"], boundary_before: { reason: "time+visual", dt_s: 18.4 } },
 ] };
+const timeOf = (id) => ({ a: 1000, c: 143300 })[id] ?? null; // d has no capture time
 const old = { ...shoot, format_version: 0 };
 const newer = { ...shoot, format_version: 2 };
 const regrouped = { ...shoot, grouping_version: "1" };
@@ -37,14 +42,17 @@ console.log(JSON.stringify({
   second: { names: second.files.map((x) => x.upload_name), added: second.added, duplicates: second.duplicates },
   id: s.newShootId(), shoot: { status: shoot.status, v: shoot.format_version, gv: shoot.grouping_version },
   counts: s.counts(shoot),
-  repick: { names: [...repick.handles.keys()], matched: repick.matched, pending: repick.pending, other: repick.other },
+  repick: { names: [...repick.handles.keys()], picked: repick.picked, matched: repick.matched, pending: repick.pending,
+            prepared: repick.prepared, other: repick.other, newDates: repick.newDates },
+  resume, again: { added: again.added, duplicates: again.duplicates },
+  entryKeys: Object.keys(first.files[0]).sort(), stats: Object.keys(shoot.stats).sort(),
   versions: [s.versionProblem(shoot), s.versionProblem(old), s.versionProblem(newer), s.versionProblem(regrouped)],
   messages: [s.versionMessage("older"), s.versionMessage("newer")],
   expired: [s.isExpired(shoot, 1000 + 7 * 864e5 - 1, 7 * 864e5), s.isExpired(shoot, 1000 + 7 * 864e5, 7 * 864e5)],
   need: s.storageNeed(second.files, 1000, 20),
   sets: s.setsFromGrouping(grouping).map((x) => x.set_id),
-  text: s.boundaryText(grouping),
-  fingerprint: await s.boundaryFingerprint(grouping),
+  text: s.boundaryText(grouping, timeOf),
+  fingerprint: await s.boundaryFingerprint(grouping, timeOf),
   labels: grouping.groups.map((g) => s.reasonLabel(g.boundary_before)),
   timing: s.timingStats([30, 10, 20, 100]),
   stages: s.stageCounts([{ failures: [{ stage: "Decode" }, { stage: "Decode" }, { stage: "Strip" }] }, { failures: [{ stage: "Decode" }] }]),
@@ -77,8 +85,19 @@ def test_a_new_shoot(js):
     assert js["counts"] == {"total": 5, "jpegs": 4, "prepared": 1, "pending": 3, "leftOut": 1}
 
 
-def test_a_repick_matches_by_name_size_and_date(js):
-    assert js["repick"] == {"names": ["DSC1.JPG", "DSC2.JPG"], "matched": 2, "pending": 1, "other": 1}
+def test_a_repick_matches_by_name_and_size_whatever_the_date(js):
+    # DSC1 is prepared, DSC2 still to prepare; DSC2 came back with a new date.
+    assert js["repick"] == {"names": ["DSC1.JPG", "DSC2.JPG"], "picked": 4, "matched": 2, "pending": 1,
+                            "prepared": 1, "other": 1, "newDates": 1}
+    # Still to prepare: DSC2 (picked again), DSC1_1 and x.jpeg (not).
+    assert js["resume"] == {"jpegs": 4, "prepared": 1, "ready": 1, "missing": 2}
+    assert js["again"] == {"added": 0, "duplicates": 2}
+
+
+def test_what_a_shoot_stores(js):
+    assert js["entryKeys"] == ["lastModified", "name", "size", "status", "type", "upload_name"]
+    assert js["stats"] == ["checked", "decoders", "largest_original", "passed", "paused", "prepare_ms",
+                           "repicks", "segments", "stops"]
 
 
 def test_versions_and_expiry(js):
@@ -93,8 +112,10 @@ def test_storage_need_counts_jpegs_and_room_for_20_originals(js):
 
 def test_sets_and_the_boundary_fingerprint(js):
     assert js["sets"] == ["s01", "s02", "s03"]
-    assert js["text"] == "c\nd"
-    assert js["fingerprint"] == hashlib.sha256(b"c\nd").hexdigest()[:8]
+    # One line per set: its size, then its first photo's capture time (ms), or
+    # its name without one. Never names alone (Android renames photos).
+    assert js["text"] == "2 1000\n1 143300\n2 d"
+    assert js["fingerprint"] == hashlib.sha256(b"2 1000\n1 143300\n2 d").hexdigest()[:8]
     assert js["labels"] == ["First set", "Time gap · 2 min 22 s", "Time + visual · 18 s"]
 
 

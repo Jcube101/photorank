@@ -18,8 +18,12 @@
 // Full shoot (readShootTags) reads two more values, and keeps them on the
 // phone: SubSecTimeOriginal (0x9291, in the Exif IFD), so frames shot within
 // one second are ordered and spaced as the CLI spaces them, and the frame size
-// from the JPEG's own frame header (SOFn, not EXIF), for the 200 MP guard
-// (V2-PLAN §9.2). Still never the GPS pointer, nor any other tag.
+// from the JPEG's own frame header (SOFn, not EXIF), for the 200 MP guard and
+// to decode straight to 1.5 MP (V2-PLAN §9.2). Still never the GPS pointer,
+// nor any other tag. If the frame header lies beyond the first 128 KB (large
+// APP segments before it), it is found by reading only each later segment's
+// 4-byte marker and length, then the header's 9 bytes: never a segment's
+// contents.
 
 const SLICE_BYTES = 131072;
 const TAG_EXIF_IFD = 0x8769;
@@ -69,13 +73,14 @@ export function parsePhotoTags(view) {
 const SHOOT_NONE = Object.freeze({ time: null, subsec: null, orientation: null, frame: null });
 
 /**
- * Full shoot's tags, from the first 128 KB of the original (V2-PLAN §9.2).
+ * Full shoot's tags, from the first 128 KB of the original, and the frame size
+ * from further on if its header lies beyond (V2-PLAN §9.2).
  * @param {Blob} file
  * @returns {Promise<{time: string|null, subsec: string|null, orientation: number|null,
  *   frame: {width: number, height: number}|null, readError?: unknown}>}
  *   `subsec` is SubSecTimeOriginal's digits ("42" means .42 s). `frame` is the
- *   stored size from the frame header (before orientation), or null if it
- *   isn't in the first 128 KB.
+ *   stored size from the frame header (before orientation), or null if the
+ *   file has none before its image data (searched past 128 KB, frameAfter).
  */
 export async function readShootTags(file) {
   let buf;
@@ -84,12 +89,24 @@ export async function readShootTags(file) {
   } catch (readError) {
     return { ...SHOOT_NONE, readError };
   }
-  return parseShootTags(new DataView(buf));
+  const { tags, next } = scanShootTags(new DataView(buf));
+  if (tags.frame || next === null) return tags;
+  try {
+    return { ...tags, frame: await frameAfter(file, next) };
+  } catch (readError) {
+    return { ...tags, readError };
+  }
 }
 
-/** readShootTags() on bytes already read. Never throws. */
+/** readShootTags() on bytes already read (no further reads). Never throws. */
 export function parseShootTags(view) {
-  let found = { exif: null, frame: null };
+  return scanShootTags(view).tags;
+}
+
+// {tags, next}: `next` is where the next segment starts when the bytes ran
+// out before the frame header, else null.
+function scanShootTags(view) {
+  let found = { exif: null, frame: null, next: null };
   try {
     found = scanJpeg(view, true);
   } catch {
@@ -97,9 +114,44 @@ export function parseShootTags(view) {
   }
   const exif = found.exif ?? {};
   return {
-    time: exif.time ?? null, subsec: exif.subsec ?? null,
-    orientation: exif.orientation ?? null, frame: found.frame,
+    tags: {
+      time: exif.time ?? null, subsec: exif.subsec ?? null,
+      orientation: exif.orientation ?? null, frame: found.frame,
+    },
+    next: found.frame ? null : found.next,
   };
+}
+
+const MAX_SEGMENT_HOPS = 64;
+
+/**
+ * The frame size from the frame header past the first 128 KB: hop from
+ * segment to segment, reading only each one's marker and length (4 bytes),
+ * then the frame header's 9 bytes. null if it isn't there before the image
+ * data, or after MAX_SEGMENT_HOPS segments.
+ */
+export async function frameAfter(file, start) {
+  let off = start;
+  for (let hop = 0; hop < MAX_SEGMENT_HOPS && off + 4 <= file.size; hop++) {
+    const view = new DataView(await file.slice(off, off + 9).arrayBuffer());
+    if (view.byteLength < 4 || view.getUint8(0) !== 0xff) return null;
+    const marker = view.getUint8(1);
+    if (marker === 0xff) {
+      off += 1; // fill byte
+      continue;
+    }
+    if (marker === 0xda || marker === 0xd9) return null;
+    if (SOF.has(marker)) {
+      if (view.byteLength < 9) return null;
+      const height = view.getUint16(5);
+      const width = view.getUint16(7);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    const len = view.getUint16(2);
+    if (len < 2) return null;
+    off += 2 + len;
+  }
+  return null;
 }
 
 /**
@@ -126,9 +178,10 @@ export function captureMs(time, subsec) {
 
 // Walk the segments: EXIF from APP1, and (for Full shoot) the frame size
 // from the first SOFn. Stops at the image data.
+// `next` is set when the bytes run out first: where the next segment starts.
 function scanJpeg(view, withShootTags) {
-  const found = { exif: null, frame: null };
-  if (view.getUint16(0) !== 0xffd8) return found; // not a JPEG (SOI)
+  const found = { exif: null, frame: null, next: null };
+  if (view.byteLength < 2 || view.getUint16(0) !== 0xffd8) return found; // not a JPEG (SOI)
   let off = 2;
   while (off + 4 <= view.byteLength) {
     if (view.getUint8(off) !== 0xff) return found;
@@ -145,7 +198,11 @@ function scanJpeg(view, withShootTags) {
       found.exif = readTiff(view, off + 10, Math.min(off + 2 + len, view.byteLength), withShootTags);
       if (!withShootTags) return found;
     }
-    if (withShootTags && SOF.has(marker) && off + 9 <= view.byteLength) {
+    if (withShootTags && SOF.has(marker)) {
+      if (off + 9 > view.byteLength) {
+        found.next = off; // the header itself is cut off
+        return found;
+      }
       const height = view.getUint16(off + 5);
       const width = view.getUint16(off + 7);
       if (width > 0 && height > 0) found.frame = { width, height };
@@ -153,6 +210,7 @@ function scanJpeg(view, withShootTags) {
     }
     off += 2 + len;
   }
+  found.next = off;
   return found;
 }
 

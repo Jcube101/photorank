@@ -8,12 +8,15 @@
 //   created_at        when the photos were picked (ms): the 7-day clock (§9.5)
 //   status            "preparing" | "grouped"
 //   files             one entry per picked photo, in pick order:
-//                     {key, name, size, lastModified, type, upload_name, status}
+//                     {name, size, lastModified, type, upload_name, status}
 //                     status: "pending" | "prepared" | "too_large" | "unprepared" | "not_jpeg"
+//                     (B2a's entries also carry a `key`; nothing reads it)
 //   details           what failed, per photo: {name, type, size, failures: [{stage, error}]}
 //   notes             what failed, not tied to a photo (wake lock, persist): [{stage, error}]
 //   grouping          lib/group.js groupPhotos() without its per-pair records, or null
-//   stats             prepare timings and decoders, for the Debug section
+//   stats             prepare timings and decoders, for the Debug section; also
+//                     repicks [{picked, matched, new_dates, other}], stops
+//                     [{prepared, last_seen, discarded}] and paused (a count)
 // Each prepared photo's shrunk copy, thumbnail and fingerprints are a record
 // in the "photos" store, keyed by upload_name.
 
@@ -27,9 +30,14 @@ export function newShootId(cryptoImpl = globalThis.crypto) {
   return cryptoImpl.randomUUID().replaceAll("-", "");
 }
 
-/** The identity of a picked file across picks and re-picks: (name, size, lastModified). */
+/**
+ * The identity of a picked photo across picks and re-picks: (name, size).
+ * Not its date: Android's photo picker can give the same photo a different
+ * lastModified on every pick, so a re-pick after a kill matched nothing
+ * (LEARNINGS 2026-11-30). Works on a File and on a stored entry alike.
+ */
 export function fileKey(f) {
-  return `${f.name}\u0000${f.size}\u0000${f.lastModified}`;
+  return `${f.name}\u0000${f.size}`;
 }
 
 /** Full shoot takes JPEG only (V2-PLAN §9.11). */
@@ -44,7 +52,7 @@ export function isJpeg(f) {
  *   New entries get their upload names; existing ones keep theirs.
  */
 export function addPicks(files, picked) {
-  const seen = new Set(files.map((f) => f.key));
+  const seen = new Set(files.map(fileKey));
   const added = [];
   let duplicates = 0;
   for (const f of picked) {
@@ -55,7 +63,7 @@ export function addPicks(files, picked) {
     }
     seen.add(key);
     added.push({
-      key, name: f.name, size: f.size, lastModified: f.lastModified, type: f.type || "",
+      name: f.name, size: f.size, lastModified: f.lastModified, type: f.type || "",
       status: isJpeg(f) ? "pending" : "not_jpeg",
     });
   }
@@ -82,7 +90,10 @@ export function newShoot(files, now, id = newShootId()) {
     details: [],
     notes: [],
     grouping: null,
-    stats: { prepare_ms: [], decoders: {}, segments: {}, checked: 0, passed: 0, largest_original: 0 },
+    stats: {
+      prepare_ms: [], decoders: {}, segments: {}, checked: 0, passed: 0, largest_original: 0,
+      repicks: [], stops: [], paused: 0,
+    },
   };
 }
 
@@ -114,16 +125,21 @@ export function counts(shoot) {
 
 /**
  * Match a re-pick to the shoot (after a kill, or when Android took back
- * access): by (name, size, lastModified) only.
- * @returns {{handles: Map<string, File>, matched: number, pending: number, other: number}}
- *   `handles` maps upload names to the new files; `pending` counts those still
- *   to prepare; `other` counts picked files that aren't in this shoot.
+ * access), by fileKey(): (name, size).
+ * @returns {{handles: Map<string, File>, picked: number, matched: number, pending: number,
+ *   prepared: number, other: number, newDates: number}}
+ *   `handles` maps upload names to the new files. Of the photos matched,
+ *   `pending` are still to prepare and `prepared` are done; `newDates` came
+ *   back with a different lastModified (kept for the Debug section). `other`
+ *   counts picked files that aren't in this shoot.
  */
 export function matchRepick(shoot, picked) {
-  const byKey = new Map(shoot.files.map((f) => [f.key, f]));
+  const byKey = new Map(shoot.files.map((f) => [fileKey(f), f]));
   const handles = new Map();
   let pending = 0;
+  let prepared = 0;
   let other = 0;
+  let newDates = 0;
   for (const file of picked) {
     const entry = byKey.get(fileKey(file));
     if (!entry) {
@@ -133,9 +149,25 @@ export function matchRepick(shoot, picked) {
     if (!handles.has(entry.upload_name)) {
       handles.set(entry.upload_name, file);
       if (entry.status === "pending") pending += 1;
+      if (entry.status === "prepared") prepared += 1;
+      if (file.lastModified !== entry.lastModified) newDates += 1;
     }
   }
-  return { handles, matched: handles.size, pending, other };
+  return { handles, picked: picked.length, matched: handles.size, pending, prepared, other, newDates };
+}
+
+/**
+ * Where a paused run stands, given which photos have a file to read now.
+ * @param {(uploadName: string) => boolean} hasFile
+ * @returns {{jpegs: number, prepared: number, ready: number, missing: number}}
+ *   `ready`: still to prepare, and picked again; `missing`: still to prepare,
+ *   not picked again.
+ */
+export function resumeState(shoot, hasFile) {
+  const pending = shoot.files.filter((f) => f.status === "pending");
+  const ready = pending.filter((f) => hasFile(f.upload_name)).length;
+  const c = counts(shoot);
+  return { jpegs: c.jpegs, prepared: c.prepared, ready, missing: pending.length - ready };
 }
 
 /** The room a shoot needs on the phone, in bytes (V2-PLAN §9.5). */
@@ -163,14 +195,21 @@ export function setsFromGrouping(grouping) {
   }));
 }
 
-/** The text the boundary fingerprint hashes: each set's first photo after the first set. */
-export function boundaryText(grouping) {
-  return grouping.groups.slice(1).map((g) => g.photo_ids[0]).join("\n");
+/**
+ * The text the boundary fingerprint hashes: one line per set, "<photos>
+ * <first photo's capture time in ms>", or its name when it has no capture
+ * time. Not names alone: Android's picker names a photo 1000312108.jpg where
+ * the camera and the CLI say DSC00005.JPG, so the same sets would hash
+ * differently (LEARNINGS 2026-11-30). scripts/phone_parity.py computes the same.
+ * @param {(photoId: string) => number|null} timeOf  a photo's captured_at_ms
+ */
+export function boundaryText(grouping, timeOf) {
+  return grouping.groups.map((g) => `${g.photo_ids.length} ${timeOf(g.photo_ids[0]) ?? g.photo_ids[0]}`).join("\n");
 }
 
 /** First 8 hex characters of SHA-256 of boundaryText(): compared with the CLI's (V2-PLAN §12.5). */
-export async function boundaryFingerprint(grouping, subtle = globalThis.crypto.subtle) {
-  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(boundaryText(grouping)));
+export async function boundaryFingerprint(grouping, timeOf, subtle = globalThis.crypto.subtle) {
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(boundaryText(grouping, timeOf)));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 8);
 }
 

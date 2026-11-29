@@ -8,10 +8,17 @@
 //
 //   scenario "run"      prepare, wait for the sets; report them, Debug, what is
 //                       stored, and then reload and report what reopens
-//   scenario "resume"   reload once `resumeAfter` photos are prepared, then pick
-//                       the same files again and let it finish
+//   scenario "kill"     crash the page's renderer (as Android closing the app)
+//                       once `killAfter` photos are prepared, open the app
+//                       again, then for each list in `repicks` pick those
+//                       files (as new File objects with a new date, as
+//                       Android's picker gives them), report what the screen
+//                       says, and tap "Continue preparing" if it offers it
 //   scenario "lost"     the first pick's File objects can't be read (as after
-//                       Android takes back access); pick again and finish
+//                       Android takes back access); pick again and continue
+//   scenario "hidden"   with the page's visibility and wake lock faked: hide
+//                       the page mid-run, then show it, then drop the wake
+//                       lock while on screen; report decodes and lock requests
 //   scenario "version"  finish, then "Simulate a shoot saved by an older
 //                       version", reload and tap Start new
 //   scenario "newshoot" finish, then New shoot (confirming)
@@ -19,7 +26,8 @@
 // `slowMs` delays each decode, so a reload can land mid-run. `exportRecords`
 // adds every stored photo record (the shrunk copy as base64) to the output.
 // `requests` in the output lists every request the page made, so a test can
-// check that nothing leaves the phone. Prints {"skip": reason} if Chromium is
+// check that nothing leaves the phone. DEBUG_STEPS=1 logs each step of
+// "kill" to stderr. Prints {"skip": reason} if Chromium is
 // not installed.
 
 import { createRequire } from "node:module";
@@ -40,8 +48,45 @@ try {
 }
 
 const context = await browser.newContext({ ...devices["Pixel 7"] });
-await context.addInitScript(({ slowMs, lost }) => {
+await context.addInitScript(({ slowMs, lost, fake }) => {
   window.__decodes = 0;
+  if (fake) {
+    // The page's visibility and the screen wake lock, under the test's control.
+    let state = "visible";
+    Object.defineProperty(Document.prototype, "visibilityState", { configurable: true, get: () => state });
+    Object.defineProperty(Document.prototype, "hidden", { configurable: true, get: () => state !== "visible" });
+    window.__wake = { requests: 0, releases: 0 };
+    let sentinel = null;
+    const lock = () => {
+      const t = new EventTarget();
+      t.released = false;
+      t.type = "screen";
+      t.release = async () => {
+        if (t.released) return;
+        t.released = true;
+        window.__wake.releases += 1;
+        t.dispatchEvent(new Event("release"));
+      };
+      return t;
+    };
+    Object.defineProperty(navigator, "wakeLock", {
+      configurable: true,
+      value: {
+        request: async () => {
+          if (state !== "visible") throw new DOMException("The page is not visible.", "NotAllowedError");
+          window.__wake.requests += 1;
+          sentinel = lock();
+          return sentinel;
+        },
+      },
+    });
+    window.__setVisibility = (v) => {
+      state = v;
+      if (v !== "visible") sentinel?.release(); // as the browser does
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    window.__dropWakeLock = () => sentinel?.release();
+  }
   const createBitmap = window.createImageBitmap;
   window.createImageBitmap = async function (...args) {
     window.__decodes += 1;
@@ -77,18 +122,31 @@ await context.addInitScript(({ slowMs, lost }) => {
       "NotReadableError",
     ));
   };
-}, { slowMs: spec.slowMs ?? 0, lost: scenario === "lost" });
+}, { slowMs: spec.slowMs ?? 0, lost: scenario === "lost", fake: scenario === "hidden" });
 
-const page = await context.newPage();
 const errors = [];
-page.on("pageerror", (err) => errors.push(err.message));
-page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-page.on("dialog", (d) => d.accept());
 const requests = [];
-page.on("request", (req) => {
-  const u = new URL(req.url());
-  requests.push({ method: req.method(), path: u.pathname, host: u.host });
-});
+function watch(p) {
+  p.on("pageerror", (err) => errors.push(err.message));
+  p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  p.on("dialog", (d) => d.accept());
+  p.on("request", (req) => {
+    const u = new URL(req.url());
+    requests.push({ method: req.method(), path: u.pathname, host: u.host });
+  });
+  return p;
+}
+let page = watch(await context.newPage());
+
+// Each path as a new File: same name and bytes, a new date (Android's picker).
+const asNewFiles = (paths) => paths.map((p) => ({
+  name: p.split("/").pop(), mimeType: p.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg",
+  buffer: fs.readFileSync(p),
+}));
+const preparedSoFar = (n) => page.waitForFunction((n) => {
+  const m = (document.querySelector(".shoot-title")?.textContent ?? "").match(/^(\d+) of/);
+  return m && Number(m[1]) >= n;
+}, n, { timeout: 60_000 });
 
 const asFiles = (list) => list;
 const text = async (sel) => ((await page.locator(sel).count()) ? (await page.locator(sel).first().textContent()).trim() : null);
@@ -167,24 +225,69 @@ async function pickAndStart() {
 }
 
 const out = { scenario };
+const step = (m) => process.env.DEBUG_STEPS && process.stderr.write(`[step] ${m}\n`);
 out.picked = await pickAndStart();
 
-if (scenario === "resume") {
-  await page.waitForFunction((n) => {
-    const t = document.querySelector(".shoot-title")?.textContent ?? "";
-    const m = t.match(/^(\d+) of/);
-    return m && Number(m[1]) >= n;
-  }, spec.resumeAfter ?? 2, { timeout: 60_000 });
-  await page.reload();
+// The re-pick screen, as text.
+const repickScreen = async () => ({
+  eyebrow: await text(".shoot-panel .eyebrow"), title: await text(".shoot-title"),
+  sub: await text(".shoot-panel .hero-sub"),
+  summary: await page.locator(".shoot-repick > div").allTextContents(),
+  cta: await text(".shoot-panel .upload-cta"),
+});
+// After "Continue preparing": the sets, or the re-pick screen again.
+const settled = () => page.waitForFunction(() => document.querySelector(".shoot-sets")
+  || (document.querySelector(".shoot-panel .eyebrow")?.textContent === "Preparing paused"
+      && !document.querySelector(".shoot-repick")), null, { timeout: 120_000 });
+
+if (scenario === "kill") {
+  await preparedSoFar(spec.killAfter ?? 2);
+  step("crash");
+  const cdp = await context.newCDPSession(page);
+  const crashed = new Promise((resolve) => page.once("crash", resolve));
+  cdp.send("Page.crash").catch(() => {}); // the renderer dies mid-photo; this never answers
+  await crashed;
+  step("crashed");
+  page = watch(await context.newPage());
+  step("new page");
+  await page.goto(spec.url);
+  step("opened");
   await page.waitForSelector(".shoot-panel .upload-cta");
-  out.prompt = { title: await text(".shoot-title"), sub: await text(".shoot-panel .hero-sub") };
+  out.prompt = await repickScreen();
   out.beforeRepick = await stored(false);
-  await pickInputs().nth(0).setInputFiles(asFiles(spec.files));
+  out.steps = [];
+  for (const files of spec.repicks) {
+    await pickInputs().nth(0).setInputFiles(asNewFiles(files));
+    await page.waitForSelector(".shoot-repick");
+    step("repicked");
+    const shown = await repickScreen();
+    if (shown.cta?.startsWith("Continue preparing")) {
+      await page.locator(".shoot-panel .upload-cta").click();
+      await settled();
+      step("settled");
+      if (!(await page.locator(".shoot-sets").count())) shown.after = await repickScreen();
+    }
+    out.steps.push(shown);
+  }
 } else if (scenario === "lost") {
   await page.waitForSelector(".shoot-panel .upload-cta:has-text('Select photos')", { timeout: 60_000 });
-  out.prompt = { title: await text(".shoot-title"), sub: await text(".shoot-panel .hero-sub") };
+  out.prompt = await repickScreen();
   await page.evaluate(() => { window.__freshPick = true; });
   await pickInputs().nth(0).setInputFiles(asFiles(spec.files));
+  await page.waitForSelector(".shoot-repick");
+  out.repicked = await repickScreen();
+  await page.locator(".shoot-panel .upload-cta").click();
+} else if (scenario === "hidden") {
+  await preparedSoFar(1);
+  const atHide = await page.evaluate(() => { window.__setVisibility("hidden"); return window.__decodes; });
+  await page.waitForTimeout(2000);
+  out.hidden = await page.evaluate((atHide) => ({ atHide, after2s: window.__decodes, wake: { ...window.__wake } }), atHide);
+  await page.evaluate(() => window.__setVisibility("visible"));
+  await page.waitForTimeout(300);
+  out.shown = await page.evaluate(() => ({ decodes: window.__decodes, wake: { ...window.__wake } }));
+  await page.evaluate(() => window.__dropWakeLock());
+  await page.waitForTimeout(1500);
+  out.dropped = await page.evaluate(() => ({ wake: { ...window.__wake } }));
 }
 
 if (!out.picked.error) {

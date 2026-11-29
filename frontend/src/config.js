@@ -115,7 +115,7 @@ export const SHOOT = Object.freeze({
   SMALL_SHOOT_MAX: 40, // a shoot this small skips the set round (B3)
   JPEG_QUALITY: 0.85,
   GUARD_PIXELS: 200_000_000, // larger frames are never decoded (§9.2)
-  RESIZE_DECODE_PIXELS: 50_000_000, // larger frames decode straight to 1.5 MP
+  FULL_DECODE_MAX_PIXELS: 50_000_000, // every photo decodes straight to 1.5 MP; only a frame up to this size may fall back to a full decode
   THUMB_PX: 320, // the thumbnail's long side
   THUMB_QUALITY: 0.8,
   RETENTION_MS: 7 * 24 * 60 * 60 * 1000, // the phone keeps a shoot this long (§9.5)

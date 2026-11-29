@@ -219,7 +219,7 @@ are out of scope. Each step is one PR with a gate checked on the phone.
 - [x] **B0** Top-10 labeller: `label_shoot.py --key`, Top 10 mode, `top10` in the answer key. *Built 2026-11-29; gate passed 2026-11-29: the owner's Wat Arun top 10 is in the key.*
 - [x] **B1** Pi storage of shrunk copies (under 7 days), the set endpoint, the sweep timer. *Merged 2026-11-29 (PR #29, with `PrivateTmp=true` in #31). Gate passed 2026-11-29: live smoke 16/16, the timer swept a back-dated shoot, `/shoot/limits` on the phone.*
 - [ ] **B2** Phone: prepare, group, upload loop, in three PRs (V2-PLAN §11.2):
-  - [ ] **B2a** Prepare and group on the phone, nothing sent. *Built 2026-11-29; waiting for the owner's OK (new storage on the phone). Wat Arun through the real app in headless Chromium: the CLI's 35 sets exactly.*
+  - [ ] **B2a** Prepare and group on the phone, nothing sent. *Merged 2026-11-30 (PR #33). Gate, first try: items 1–3 passed on the phone (35 sets, every copy clean); resume was unusable (a re-pick matched nothing) and two runs stopped off screen. Fixed in a follow-up PR (waiting for the owner's OK), then the owner redoes items 1–6.*
   - [ ] **B2b** The set round: sends photos to the Pi (needs the owner's OK)
   - [ ] **B2c** Interruptions: Access expiry, one tab, no reload mid-run
 - [ ] **B3** Final round and the small-shoot path

@@ -341,4 +341,16 @@ A threshold tuned on one camera, scene or resolution misfires on the next.
 
 ---
 
+**Discovery:** On the owner's phone (Chrome 158, Android), a Full shoot closed mid-prepare couldn't be resumed: after the re-pick, the screen offered only "Select photos" again. B2a matched a re-pick to the shoot by `(name, size, lastModified)`, and Android's photo picker most likely hands the same photo back with a new `lastModified` (when the date isn't known, the File API gives the time of the pick). A browser test that re-picks with new dates fails the same way on B2a's code. The picker also names photos by their media-store number (`1000312108.jpg` for `DSC00005.JPG`, and not in shooting order). B2a's boundary fingerprint hashed names, so the phone read `25f3d432` against the CLI's `5ddbdd0f`, although all 34 boundaries matched: the same reason and gap each, dh within 2 bits, dc within 0.021.
+**Impact:** A picked photo's identity is `(name, size)` (`lib/shoot.js:fileKey`). The date is kept only to count re-picks that came back with a new one (Debug "Re-picks"), which confirms the cause on the phone. The re-pick screen says how many photos are prepared and how many the pick matched, then waits for "Continue preparing". The fingerprint hashes each set's size and first capture time (`dcaf21eb` for Wat Arun). B5's zip names a photo by rank and capture time, not by the picker's name (V2-PLAN §9.7).
+**Date:** 2026-11-30
+
+---
+
+**Discovery:** On the phone, two of three 187-photo runs stopped mid-prepare: one when the owner took a screenshot, one when the screen went off. Both take the app off screen. Debug showed "Decoders: full 187", but the frame size wasn't missing: the Sony SOF sits 103–110 KB in, inside the 128 KB read. B2a decoded straight to 1.5 MP only above 50 MP. Decoding straight to 1.5 MP saves no memory in Chromium, though. `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})` gives exactly the pixels of a full decode drawn onto the canvas (difference 0). With either one, the renderer peaked at about 290 MB over 40 Wat Arun photos (headless Chromium 149 on the Pi; under 100 MB idle), so Chrome decodes all 24 MP and scales afterwards. WebCodecs' `ImageDecoder` with a desired size does decode at 1500 × 1000 (DCT scaling, twice as fast), but its renderer peaked at 1.2 GB. The likely cause: a renderer of about 300 MB, off screen, is what Android closes first when it needs memory. That is not proven, since the phone's logs can't be seen.
+**Impact:** Preparing pauses while the app is off screen and carries on when it's back. The wake lock is taken again after any drop on screen and when the window regains focus. A closed run loses at most the photo being prepared. Every photo now decodes straight to 1.5 MP, which gives the same pixels; a frame header past 128 KB is found by hopping segment headers. That is tidiness, not the fix. Debug records each stop (on screen or in the background, and whether Chrome says it discarded the page) and how often preparing paused (`lib/lastSeen.js`), so the next stop shows which it was. If runs still stop on screen, the next step is a JPEG decoder that scales while decoding (libjpeg-turbo in WASM).
+**Date:** 2026-11-30
+
+---
+
 *Add new entries above this line as discoveries are made.*
