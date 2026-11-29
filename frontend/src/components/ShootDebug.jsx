@@ -1,9 +1,10 @@
 // Full shoot's collapsible "Debug" section, kept until step B6 (the owner,
 // 2026-11-29). What the gates need to read off the phone: prepare times,
 // which decoder ran, whether every copy passes the Pi's check and its JPEG
-// segments, storage, the wake lock, and the sets' boundaries with a short
-// fingerprint to compare with the CLI's (V2-PLAN §12.5). It names photos
-// but never shows a pixel, and nothing here is sent.
+// segments, storage, the wake lock, re-picks and how earlier runs stopped,
+// and the sets' boundaries with a short fingerprint to compare with the
+// CLI's (V2-PLAN §12.5). It names photos but never shows a pixel, and
+// nothing here is sent.
 
 import { useEffect, useState } from "react";
 import { FORMAT_VERSION, boundaryFingerprint, counts, setsFromGrouping, timingStats } from "../lib/shoot.js";
@@ -25,11 +26,14 @@ export default function ShootDebug({ shoot, records, wakeLock, persisted, onSimu
     let alive = true;
     storageEstimate().then((e) => alive && setEstimate(e));
     storedSize().then((s) => alive && setStored(s)).catch(() => {});
-    if (shoot?.grouping) boundaryFingerprint(shoot.grouping).then((f) => alive && setFingerprint(f)).catch(() => {});
+    if (shoot?.grouping && records) {
+      boundaryFingerprint(shoot.grouping, (id) => records.get(id)?.ms ?? null)
+        .then((f) => alive && setFingerprint(f)).catch(() => {});
+    }
     return () => {
       alive = false;
     };
-  }, [shoot, open]);
+  }, [shoot, records, open]);
 
   const lines = debugLines({ shoot, records, wakeLock, persisted, estimate, stored, fingerprint });
   const copy = async () => {
@@ -86,6 +90,13 @@ export function debugLines({ shoot, records, wakeLock, persisted, estimate, stor
   }
   const decoders = Object.entries(shoot.stats.decoders);
   if (decoders.length) rows.push(["Decoders", decoders.map(([d, n]) => `${d} ${n}`).join(", ")]);
+  if (shoot.stats.paused) rows.push(["Paused off screen", `${shoot.stats.paused} time${shoot.stats.paused === 1 ? "" : "s"}`]);
+  if (shoot.stats.stops?.length) {
+    rows.push(["Stops", shoot.stats.stops.map((x) => `after ${x.prepared} prepared, ${x.last_seen}${x.discarded ? ", Chrome discarded the page" : ""}`).join("; ")]);
+  }
+  if (shoot.stats.repicks?.length) {
+    rows.push(["Re-picks", shoot.stats.repicks.map((x) => `${x.picked} picked, ${x.matched} in this shoot (${x.new_dates} with a new date), ${x.other} not`).join("; ")]);
+  }
   if (shoot.stats.checked) {
     rows.push(["The Pi's check", `${shoot.stats.passed} of ${shoot.stats.checked} copies pass`]);
     for (const [summary, n] of Object.entries(shoot.stats.segments)) rows.push([`Segments (${n})`, summary]);
@@ -99,9 +110,13 @@ export function debugLines({ shoot, records, wakeLock, persisted, estimate, stor
     const sets = setsFromGrouping(shoot.grouping);
     rows.push(["Sets", `${sets.length}, ordered by ${shoot.grouping.order.replace("_", " ")}`]);
     if (fingerprint) rows.push(["Boundary fingerprint", fingerprint]);
+    // Each set after the first: its first photo's capture time (as the
+    // camera wrote it) and size, then the photo and why it starts a set.
     rows.push(["Boundaries", sets.slice(1).map((s) => {
       const b = s.boundary_before;
-      return `${s.photo_ids[0]} ${b.reason}${b.dt_s !== null ? ` ${b.dt_s}s` : ""}${b.dh !== null ? ` dh ${b.dh}` : ""}${b.dc !== null ? ` dc ${b.dc}` : ""}`;
+      const ms = records?.get(s.photo_ids[0])?.ms;
+      const when = ms === null || ms === undefined ? "" : `${new Date(ms).toISOString().slice(11, 19)} `;
+      return `${s.set_id} ${when}×${s.photo_ids.length} ${s.photo_ids[0]} ${b.reason}${b.dt_s !== null ? ` ${b.dt_s}s` : ""}${b.dh !== null ? ` dh ${b.dh}` : ""}${b.dc !== null ? ` dc ${b.dc}` : ""}`;
     }).join("; ") || "none"]);
   }
   return rows;

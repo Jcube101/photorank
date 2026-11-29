@@ -7,9 +7,12 @@ What must hold (docs/V2-PLAN.md §9.2, §9.5, §9.8, §11.2 B2a):
 - Every stored copy is a fixed 1.5 MP JPEG that passes the Pi's own check
   (api/shrunk_jpeg.py) and carries no EXIF and no colour profile.
 - The sets are the ones core/group.py finds from the same features.
-- A killed run resumes, preparing only what wasn't; lost access asks for a
-  new pick; a shoot from another version is never read; New shoot empties
-  the phone's storage.
+- A killed run (the renderer crashed mid-photo) reopens saying how many are
+  prepared; a new pick, with new file dates as Android's picker gives them,
+  is matched and counted, and "Continue preparing" prepares only the rest.
+  Lost access asks for a new pick. Preparing pauses while the app is off
+  screen, and the wake lock is taken again. A shoot from another version is
+  never read; New shoot empties the phone's storage.
 
 Needs node, the frontend dev dependencies and Chromium:
     cd frontend && npm install && npx playwright install chromium
@@ -31,6 +34,7 @@ from PIL import Image
 from api.main import _SpaStaticFiles
 from api.shrunk_jpeg import problem
 from core.group import group_photos
+from scripts.phone_parity import boundary_fingerprint, boundary_text
 from tests.exif_jpeg import jpeg as exif_jpeg
 from tests.test_results_photos_e2e import _free_port
 
@@ -163,9 +167,9 @@ def test_every_stored_copy_is_a_clean_1_5_mp_jpeg_that_the_pi_accepts(run):
                                     "decoder", "prepare_ms"])
     by_id = {p["photo_id"]: p for p in photos}
     assert by_id[NAMES[0]]["height"] > by_id[NAMES[0]]["width"]       # orientation 6: upright
-    assert by_id["DSC09999.JPG"]["decoder"] == "resize"                 # over 50 MP
-    assert by_id["DSC09999.JPG"]["height"] > by_id["DSC09999.JPG"]["width"]   # and turned
-    assert {by_id[n]["decoder"] for n in NAMES} == {"full"}
+    assert by_id["DSC09999.JPG"]["height"] > by_id["DSC09999.JPG"]["width"]   # 52 MP, turned
+    # Every photo decodes straight to its 1.5 MP size, scaled down or up.
+    assert {p["decoder"] for p in photos} == {"resize"}
     assert out["stored"]["originals"] == 0
 
 
@@ -198,11 +202,15 @@ def test_debug_shows_the_checks_and_the_boundaries(run):
     assert debug["The Pi's check"] == "8 of 8 copies pass"
     assert debug["Segments (8)"] == "SOI · DQT×2 · SOF0 · DHT×4 · SOS · EOI"
     assert debug["Sets"] == "3, ordered by capture time"
-    assert debug["Decoders"] == "full 7, resize 1"
+    assert debug["Decoders"] == "resize 8"
     assert debug["Photos"] == "10 picked, 8 prepared, 0 to prepare, 2 left out"
-    import hashlib
-    assert debug["Boundary fingerprint"] == hashlib.sha256(f"{NAMES[3]}\n{NAMES[5]}".encode()).hexdigest()[:8]
-    assert debug["Boundaries"].startswith(f"{NAMES[3]} time_gap 176s dh ")
+    # The fingerprint hashes set sizes and capture times, and the CLI's parity
+    # script computes the same from the same features.
+    features = [{k: p[k] for k in ("photo_id", "captured_at_ms", "time_source", "dhash", "hist")}
+                for p in out["stored"]["photos"]]
+    assert debug["Boundary fingerprint"] == boundary_fingerprint(group_photos(features), features)
+    assert boundary_text(group_photos(features), features).splitlines()[1] == "2 1778666580420"   # 10:03:00.42
+    assert debug["Boundaries"].startswith(f"s02 10:03:00 ×2 {NAMES[3]} time_gap 176s dh ")
 
 
 def test_it_reopens_after_a_reload_and_quick_pick_offers_it(run):
@@ -212,24 +220,76 @@ def test_it_reopens_after_a_reload_and_quick_pick_offers_it(run):
     assert out["card"].startswith("Your shoot from ") and out["card"].endswith("· 9 photosOpen")
 
 
-def test_a_killed_run_resumes_and_prepares_only_the_rest(site, tmp_path):
-    out = _drive(site, tmp_path, "resume", _shoot_photos(), slowMs=400, resumeAfter=3)
+def _photos_word(n):
+    return f"{n} photo" if n == 1 else f"{n} photos"
+
+
+def test_a_killed_run_resumes_from_a_new_pick_and_prepares_only_the_rest(site, tmp_path):
+    photos = _shoot_photos()
+    folder = tmp_path / "photos"
+    paths = _write(folder, photos)
+    other = _write(folder, [("OTHER.JPG", exif_jpeg(seed=50, dto="2026:05:13 11:00:00"))])
+    # After the kill: first five of the seven and one photo from elsewhere,
+    # then all seven. Each pick comes back with new dates.
+    out = _drive(site, tmp_path, "kill", photos, slowMs=400, killAfter=3,
+                 repicks=[paths[:5] + other, paths])
     assert out["errors"] == []
     _only_app_files(out)
-    done_before = len(out["beforeRepick"]["photos"])
-    assert done_before >= 3
-    assert out["prompt"]["sub"] == f"Re-select your photos to continue ({done_before} of 7 prepared)."
+    done = len(out["beforeRepick"]["photos"])
+    assert 3 <= done <= 4                                   # the photo being prepared is lost, no more
+    assert out["prompt"] == {
+        "eyebrow": "Preparing paused", "title": f"{done} of 7 prepared.",
+        "sub": f"PhotoRank stopped before it finished. The {done} prepared photos are kept. "
+               f"Pick the shoot's photos again to prepare the other {7 - done}.",
+        "summary": [], "cta": "Select photos"}
+
+    first, second = out["steps"]
+    assert first["title"] == f"{done} of 7 prepared."
+    assert first["summary"] == [
+        "You picked 6 photos: 5 are in this shoot, 1 isn't and is ignored.",
+        f"{done} of 7 are already prepared; {5 - done} {'is' if 5 - done == 1 else 'are'} ready to prepare.",
+        "2 photos still to prepare weren't picked: pick them too, or continue and pick them after."]
+    assert first["cta"] == f"Continue preparing {_photos_word(5 - done)}"
+    # It prepared those, then asks for the two not picked.
+    assert first["after"]["title"] == "5 of 7 prepared."
+    assert first["after"]["sub"] == "2 photos still to prepare weren't picked again. Pick them to finish."
+    assert first["after"]["cta"] == "Select photos"
+    assert second["summary"] == ["You picked 7 photos: all are in this shoot.",
+                                 "5 of 7 are already prepared; 2 are ready to prepare."]
+    assert second["cta"] == "Continue preparing 2 photos"
+
     assert out["grouped"]["title"] == "Found 3 sets in 7 photos."
-    assert out["grouped"]["decodes"] == 7 - done_before            # after the reload: only the rest
+    assert out["grouped"]["decodes"] == 7 - done            # after the kill: only the rest
+    debug = out["grouped"]["debug"]
+    assert debug["Photos"] == "7 picked, 7 prepared, 0 to prepare, 0 left out"
+    assert debug["Stops"] == f"after {done} prepared, on screen"
+    assert debug["Re-picks"] == ("6 picked, 5 in this shoot (5 with a new date), 1 not; "
+                                 "7 picked, 7 in this shoot (7 with a new date), 0 not")
 
 
 def test_lost_access_asks_for_a_new_pick(site, tmp_path):
     out = _drive(site, tmp_path, "lost", _shoot_photos())
     assert out["errors"] == []
-    assert out["prompt"] == {"title": "Couldn't read these photos.",
-                             "sub": "Android lost access to these photos — pick them again."}
+    assert out["prompt"]["title"] == "Couldn't read these photos."
+    assert out["prompt"]["sub"] == "Android lost access to these photos — pick them again."
+    assert out["repicked"]["summary"] == ["You picked 7 photos: all are in this shoot.",
+                                          "0 of 7 are already prepared; 7 are ready to prepare."]
+    assert out["repicked"]["cta"] == "Continue preparing 7 photos"
     assert out["grouped"]["title"] == "Found 3 sets in 7 photos."
     assert out["grouped"]["details"] == []                          # not "couldn't prepare"
+    assert "Stops" not in out["grouped"]["debug"]                   # it never closed
+
+
+def test_preparing_pauses_off_screen_and_keeps_the_screen_on(site, tmp_path):
+    out = _drive(site, tmp_path, "hidden", _shoot_photos(), slowMs=600)
+    assert out["errors"] == []
+    hidden = out["hidden"]
+    assert hidden["after2s"] - hidden["atHide"] <= 1                # only the photo already started
+    assert hidden["wake"] == {"requests": 1, "releases": 1}         # dropped on hide, not asked while hidden
+    assert out["shown"]["wake"]["requests"] == 2                    # taken again on return
+    assert out["dropped"]["wake"]["requests"] == 3                  # and after a drop on screen
+    assert out["grouped"]["title"] == "Found 3 sets in 7 photos."
+    assert out["grouped"]["debug"]["Paused off screen"] == "1 time"
 
 
 def test_a_shoot_from_another_version_is_never_read_only_deleted(site, tmp_path):

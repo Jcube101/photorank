@@ -31,10 +31,26 @@ FRONTEND = ROOT / "frontend"
 DRIVER = ROOT / "tests" / "e2e" / "full_shoot.mjs"
 
 
-def boundary_fingerprint(grouping: dict) -> str:
-    """The phone's Debug "Boundary fingerprint" (lib/shoot.js boundaryFingerprint)."""
-    text = "\n".join(g["photo_ids"][0] for g in grouping["groups"][1:])
-    return hashlib.sha256(text.encode()).hexdigest()[:8]
+def boundary_text(grouping: dict, features: list[dict]) -> str:
+    """
+    What the phone's Debug "Boundary fingerprint" hashes (lib/shoot.js
+    boundaryText): one line per set, its size and its first photo's capture
+    time in ms, or that photo's name when it has none. Capture times, not
+    names, so a shoot picked on Android (1000312108.jpg) and on the Pi
+    (DSC00005.JPG) gives the same fingerprint.
+    """
+    times = {f["photo_id"]: f["captured_at_ms"] for f in features}
+    lines = []
+    for g in grouping["groups"]:
+        first = g["photo_ids"][0]
+        ms = times.get(first)
+        lines.append(f"{len(g['photo_ids'])} {first if ms is None else ms}")
+    return "\n".join(lines)
+
+
+def boundary_fingerprint(grouping: dict, features: list[dict]) -> str:
+    """The phone's Debug "Boundary fingerprint": SHA-256 of boundary_text(), first 8 hex."""
+    return hashlib.sha256(boundary_text(grouping, features).encode()).hexdigest()[:8]
 
 
 def cli_features(paths: list[Path]) -> list[dict]:
@@ -109,7 +125,7 @@ def compare(cli: list[dict], phone: list[dict]) -> dict:
                       "order_same": (pc["a"], pc["b"]) == (pp["a"], pp["b"])})
     return {"same_ids": same_ids, "sets_cli": sets_cli, "sets_phone": sets_phone,
             "identical": sets_cli == sets_phone, "per_photo": per_photo, "pairs": pairs,
-            "fingerprint_cli": boundary_fingerprint(g_cli), "fingerprint_phone": boundary_fingerprint(g_phone)}
+            "fingerprint_cli": boundary_fingerprint(g_cli, cli), "fingerprint_phone": boundary_fingerprint(g_phone, phone)}
 
 
 def main() -> int:
@@ -129,8 +145,9 @@ def main() -> int:
     print(f"CLI features: {time.monotonic() - t0:.0f} s")
     t0 = time.monotonic()
     phone, run = phone_features(paths, args.timeout)
+    debug = run["grouped"]["debug"]
     print(f"phone features (headless Chromium): {time.monotonic() - t0:.0f} s; "
-          f"debug: {run['grouped']['debug'].get('Prepare time')}")
+          f"prepare: {debug.get('Prepare time')}; decoders: {debug.get('Decoders')}")
 
     r = compare(cli, phone)
     times = sum(p["time_equal"] for p in r["per_photo"])
@@ -146,7 +163,8 @@ def main() -> int:
     for p in flipped:
         print(f"  {p['a']} | {p['b']}: CLI {'boundary' if p['cli'] else 'same set'} (dh {p['dh'][0]}, dc "
               f"{p['dc'][0]:.4f}), phone {'boundary' if p['phone'] else 'same set'} (dh {p['dh'][1]}, dc {p['dc'][1]:.4f})")
-    print(f"boundary fingerprint: CLI {r['fingerprint_cli']}, phone {r['fingerprint_phone']}")
+    print(f"boundary fingerprint: CLI {r['fingerprint_cli']}, phone {r['fingerprint_phone']} "
+          f"(the phone's Debug section shows {debug.get('Boundary fingerprint')})")
     if args.json:
         args.json.write_text(json.dumps(r, indent=1))
     return 0 if r["identical"] else 1

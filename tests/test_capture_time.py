@@ -144,7 +144,12 @@ for (const [name, path] of Object.entries(input.files)) {
   files[name] = { tags, ms: t.captureMs(tags.time, tags.subsec) };
 }
 const times = input.times.map(([time, subsec]) => t.captureMs(time, subsec));
-console.log(JSON.stringify({ files, times }));
+// Every read the reader makes of a file whose frame header lies past 128 KB.
+const reads = [];
+const data = new Blob([fs.readFileSync(input.files.exif_past_128kb)]);
+const logged = { size: data.size, slice: (a, b) => { reads.push([a, b]); return data.slice(a, b); } };
+const walked = await t.readShootTags(logged);
+console.log(JSON.stringify({ files, times, reads, walked }));
 """
 
 SHOOT_CASES = {
@@ -198,9 +203,21 @@ def test_shoot_tags_read_subsec_and_the_frame_size(shoot_tags):
     assert f["progressive"]["tags"]["frame"] == {"width": 500, "height": 375}
     assert f["no_exif"]["tags"] == {"time": None, "subsec": None, "orientation": None,
                                     "frame": {"width": 640, "height": 480}}
-    # Past the first 128 KB nothing is read: not the time, not the frame.
-    assert f["exif_past_128kb"]["tags"] == {"time": None, "subsec": None, "orientation": None, "frame": None}
+    # Past the first 128 KB no tag is read, but the frame size is still found.
+    assert f["exif_past_128kb"]["tags"] == {"time": None, "subsec": None, "orientation": None,
+                                            "frame": {"width": 320, "height": 240}}
     assert f["not_a_jpeg"]["tags"]["frame"] is None
+
+
+def test_past_128_kb_only_segment_headers_are_read(shoot_tags):
+    # The first 128 KB, then each later segment's marker and length (4 of the
+    # 9 bytes asked for), up to the frame header: never a segment's contents.
+    _, out = shoot_tags
+    reads = out["reads"]
+    assert reads[0] == [0, 131072]
+    assert len(reads) > 1 and all(b - a == 9 for a, b in reads[1:])
+    assert reads[1][0] >= 131072 - 1024 and reads[-1][0] > 140 * 1024
+    assert out["walked"]["frame"] == {"width": 320, "height": 240}
 
 
 def test_shoot_capture_times_match_the_cli(shoot_tags):

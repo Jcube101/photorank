@@ -154,7 +154,7 @@ The existing `compressAll()` is already sequential. Full shoot mode reuses
 - Compute fingerprints (§7.2) from the **same** canvas before releasing it, using a 64×64 downscale. This adds no extra decode.
 - Write each result to IndexedDB immediately (§9.5), so progress survives a kill partway through.
 - Show progress as "Preparing 37 / 187". Keep the screen on with the Screen Wake Lock API where available.
-- **Resume after a kill partway through compression:** original `File` handles do not survive a process kill. On resume, the app shows "Re-select your photos to continue". It dedupes by `(name, size, lastModified)` and only compresses the missing ones.
+- **Resume after a kill partway through compression:** original `File` handles do not survive a process kill. On resume, the app asks for the photos again. It matches them by `(name, size)` (not `lastModified`, which Android's picker changes; LEARNINGS 2026-11-30) and only compresses the missing ones (§9.5).
 
 ### 5.3 Selection limits
 
@@ -457,19 +457,22 @@ The phone implements these steps. Numbers match §4.
 **1. Pick.** The upload screen gets a segmented control: **Quick pick** (v1,
 the default, unchanged) | **Full shoot**. Full shoot takes 2–300 JPEGs (HEIC
 is out of scope, §9.11). **Add more photos** opens the picker again and
-appends, deduped by `(name, size, lastModified)`, because one pick may be
-capped. Whether Android's picker takes all 187 at once is untested (Q4).
+appends, deduped by `(name, size)`, because one pick may be
+capped. Not by `lastModified`: Android's picker can give the same photo a new
+date on each pick (LEARNINGS 2026-11-30). Whether Android's picker takes all
+187 at once is untested (Q4).
 
 **2. Prepare, one photo at a time.** This extends `src/compress.js` and
 `src/lib/captureTime.js` (§5):
-- Read the first 128 KB once: `DateTimeOriginal` and `SubSecTimeOriginal`, `Orientation`, and the frame size from the JPEG's SOF header. No other tag, and never the GPS pointer.
-- **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Above 50 MP it is decoded with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`, so the browser can decode straight to the target size where it supports that; the target is for the upright photo, so orientations 5–8 swap its sides (tested at 52 MP with orientation 6). When the frame size can't be read (it isn't in the first 128 KB), the photo is decoded in full, as in Quick pick: resizing needs a target. *Changed in B2a.* A 200 MP phone photo (199.7 MP) is therefore decoded, at the target size. *Confirmed by the owner 2026-11-29.*
+- Read the first 128 KB once: `DateTimeOriginal` and `SubSecTimeOriginal`, `Orientation`, and the frame size from the JPEG's SOF header. No other tag, and never the GPS pointer. If the SOF lies past 128 KB (large APP segments before it), it is found by reading only each later segment's marker and length, then the header itself, never a segment's contents (`lib/captureTime.js:frameAfter`; Sony's sits 103–110 KB in). *Added 2026-11-30.*
+- **200 MP guard.** A photo whose frame header says more than 200 MP is not decoded: at 4 bytes a pixel it would need over 800 MB, enough to kill the tab. It is left out and named ("Too large to prepare on this phone"), with its size in Details. Every other photo with a known frame size is decoded straight to its 1.5 MP target with `createImageBitmap(file, {resizeWidth, resizeHeight, resizeQuality: "high"})`; the target is for the upright photo, so orientations 5–8 swap its sides, and a bitmap of any other size is refused. Only if that fails, and only up to 50 MP, does a full decode follow, then an `<img>`. With no frame size, the photo is decoded in full. A 200 MP phone photo (199.7 MP) is therefore decoded, at the target size. *Confirmed by the owner 2026-11-29.* *Changed 2026-11-30 from "only above 50 MP": the owner's Sony photos (24 MP) were all decoded in full. The pixels are identical either way, and in Chromium the memory peak is too, since Chrome decodes in full and scales after (LEARNINGS 2026-11-30).*
 - **Shrink to a fixed 1.5 MP**, up or down: scale = √(1,500,000 ÷ (w × h)), JPEG quality 0.85, about 230 KB (§2). Every photo in a shoot is then scored at the same resolution. That matters because sharpness depends on it: one photo measures 2084 at 0.75 MP and 736 at 6 MP (LEARNINGS 2026-11-27). Quick pick keeps "at most 1.5 MP".
 - **No stripped-original fallback.** If the photo can't be re-encoded, it is left out and named, with each failed stage in Details (§9.8). Quick pick's fallback uploads the original JPEG with its metadata cut out. Here that would put a full-resolution copy on the Pi for 7 days, scored at another resolution (V2-REVIEW J2). So shoot mode never needs the `orientations` field, and never sends it.
 - **Strip the canvas output.** Chrome's canvas JPEG carries a 472-byte ICC profile (APP2, Google's generic "sRGB"), which the Pi's allowlist refuses (§10.1; found in B1 with headless Chromium). Every shrunk copy goes through `stripJpegMetadata()` (`src/lib/stripJpeg.js`) before it is stored or sent. That drops the profile and the JFIF header, and leaves the pixels identical (`tests/test_shoot_canvas_jpeg_e2e.py`).
 - From the same canvas: the 64 × 64 downscale for the dHash and HSV histogram (§7.2), and a 320 px thumbnail for the review screen. The canvas draws with `imageSmoothingQuality: "high"`. The 64 × 64 is OpenCV's `INTER_AREA`, ported to JS and computed in float32 as OpenCV does (`lib/fingerprint.js`): on the same pixels it matches `core/group.py` exactly (`tests/test_fingerprint_js.py`). The phone's pixels come from Chrome's decoder and canvas, so §12.5 checks the sets on a real shoot.
 - Store the shrunk JPEG, thumbnail, capture time and its source, and fingerprints on the phone (§9.5) before starting the next photo. Then release the bitmap and the canvas.
-- **Screen wake lock** (`navigator.wakeLock`) from here until the final round returns, taken again whenever the page comes back to the front. If it is refused, the run continues and Details says so.
+- **Screen wake lock** (`navigator.wakeLock`) from here until the final round returns, taken again whenever the page comes back to the front or regains focus, and a second after any drop while it's on screen. If it is refused, the run continues, the preparing screen says the screen may turn off, and Details says why.
+- **Pause off screen.** No photo is started while the app is hidden (screen off, another app, a screenshot's editor); the run carries on when it is back. A renderer decoding photos in the background is what Android closes first (LEARNINGS 2026-11-30). If it is closed anyway, only the photo in progress is lost. *Added 2026-11-30.*
 - **Originals stay on the phone.** Their `File` handles stay in memory, for the shortlist copies (§9.5).
 
 **3. Group** on the phone with `src/lib/group.js`, a port of `core/group.py`
@@ -611,7 +614,7 @@ alone is the fallback.
 
 | Store | Key | Holds |
 |---|---|---|
-| `shoot` | `"current"` | `shoot_id`, created time, format and grouping versions, status, each picked file's `(name, size, lastModified)`, the grouping, each set's status and result, the final order, the dial, stars, pick changes, and the run's Details log (§9.8) |
+| `shoot` | `"current"` | `shoot_id`, created time, format and grouping versions, status, each picked file's `(name, size, lastModified)` (matched by name and size only), the grouping, each set's status and result, the final order, the dial, stars, pick changes, and the run's Details log (§9.8) |
 | `photos` | `photo_id` | shrunk JPEG, thumbnail, capture time and its source, dHash, histogram, prepare status |
 | `originals` | `photo_id` | a copy of an original that has been in the shortlist |
 | `meta` | `"pending_delete"` | shoot IDs whose `DELETE` hasn't reached the Pi yet. It outlives the shoot. |
@@ -667,14 +670,14 @@ shortlist. The zip therefore works even if Android has killed the app since,
 and for the whole week. If the
 handles are already gone when a photo joins the shortlist (the app was killed
 before the final round), the review screen says "Re-select your photos to add
-the originals". The re-pick is matched by `(name, size, lastModified)`, and
+the originals". The re-pick is matched by `(name, size)`, and
 only shortlisted originals are copied.
 
 **Resume.** On launch, an unfinished shoot carries on where it stopped:
 
 | Stopped during | On reopening |
 |---|---|
-| Prepare | "Re-select your photos to continue (112 of 187 prepared)". File handles don't survive a kill. The re-pick is matched by `(name, size, lastModified)` and only unprepared photos are prepared. |
+| Prepare | "112 of 187 prepared." and why it paused. File handles don't survive a kill, so it asks for the shoot's photos again. After the pick it says how many it matched (by `(name, size)`), how many are already prepared, how many are ready, and any still to prepare that weren't picked; "Continue preparing" then prepares only those (*the owner, 2026-11-30*). |
 | Set round | A set with a stored result is never sent again. Sets that were in flight are sent again, which is safe (§10.2). |
 | Final round | The final request is sent again (photo IDs only). |
 | Review, or a finished shoot reopened within the 7 days | Exactly as left: dial, stars, pick changes, and the zip. Nothing is uploaded or ranked again. |
@@ -694,7 +697,7 @@ tab, or the sign-in tab (§9.8), never sends the same sets twice.
 
 ### 9.7 Output
 
-- **Zip** of the shortlisted originals in rank order: `01_DSC00045.JPG`, `02_…`. Each entry is the rank, an underscore, and the original's own name. The zip is built on the phone from the `originals` store and written uncompressed (STORE), because JPEGs don't compress. It is assembled as a Blob from the stored blobs plus the zip headers, so no photo is held in memory twice; computing the CRC-32s reads each file once. Either a small hand-written writer (about 100 lines, with tests) or `fflate`; no zip64 is needed under 4 GB. It is saved through an `<a download>` link, into the phone's Downloads. The originals keep their own EXIF. The zip never leaves the phone unless the user shares it.
+- **Zip** of the shortlisted originals in rank order: `01_2026-11-14_17-32-05.jpg`, `02_…`. Each entry is the rank, zero-padded to two digits (three past 99), an underscore, and the photo's capture time as the camera wrote it (`DateTimeOriginal`, no time zone, `YYYY-MM-DD_HH-MM-SS`), with `.jpg`. Not the original's name: Android's picker gives `1000312108.jpg`, which says nothing (*the owner, 2026-11-30*). The rank makes every name unique, even for two photos taken in the same second. A photo with no capture time keeps its upload name after the rank (`07_1000312108.jpg`). The zip is built on the phone from the `originals` store and written uncompressed (STORE), because JPEGs don't compress. It is assembled as a Blob from the stored blobs plus the zip headers, so no photo is held in memory twice; computing the CRC-32s reads each file once. Either a small hand-written writer (about 100 lines, with tests) or `fflate`; no zip64 is needed under 4 GB. It is saved through an `<a download>` link, into the phone's Downloads. The originals keep their own EXIF. The zip never leaves the phone unless the user shares it.
 - **Share** (secondary button): `navigator.share({files})` with the shortlisted originals, for Instagram or WhatsApp, after checking `navigator.canShare()`. Chromium has capped the number of files and the total size of one share; 10 Sony originals are about 120 MB. B5 finds out the phone's limits. If they bind, share in batches that fit, or say what didn't fit.
 
 ### 9.8 Must handle
@@ -716,7 +719,7 @@ tab, or the sign-in tab (§9.8), never sends the same sets twice.
 - Android can take back the app's read access to a picked photo. Every read of its `File` then fails with `NotReadableError`, and the decoders fail too, because they get no bytes. Seen in Quick pick on the owner's phone on 2026-11-29, after a failed prepare; a fresh pick of the same photos worked (LEARNINGS 2026-11-29). Trying again with the same `File` objects never helps.
 - Quick pick now tells it apart: when every photo that couldn't be prepared failed with a `NotReadableError`, it says "Android lost access to these photos — pick them again." and the button opens the picker (`lib/unprepared.js:lostAccess`).
 - **Full shoot must handle it in two places:**
-  - *Preparing.* A photo whose reads fail with `NotReadableError` is not "couldn't prepare": the run pauses and asks for a re-pick, matched by `(name, size, lastModified)`, as resume does after a kill (§9.5). Only those photos are prepared again.
+  - *Preparing.* A photo whose reads fail with `NotReadableError` is not "couldn't prepare": the run pauses and asks for a re-pick, matched by `(name, size)`, as resume does after a kill (§9.5). Only those photos are prepared again.
   - *Copying an original into the shortlist* (§9.5). The copy is made when the photo joins, so a handle can be stale by then: when the dial widens or a photo is starred, maybe days later. A copy that fails with `NotReadableError` gets the same prompt as after a kill: "Re-select your photos to add the originals". An original already copied is a Blob in IndexedDB and can't go stale.
 - The Details log lists each photo once, with each failed stage once (`lib/unprepared.js:prepDetailList`).
 
@@ -1075,16 +1078,18 @@ owner suggested.
 
 ##### B2a: Prepare and group, on the phone only (nothing is sent)
 
-- **Builds:** the Quick pick | Full shoot switch and additive picks (de-duplicated by `(name, size, lastModified)`; JPEG only, 2–300); prepare (§9.2 step 2: the tags and frame size from the first 128 KB, the 200 MP guard, a fixed 1.5 MP, stripping the canvas output, the Pi's own check on every copy, fingerprints, a thumbnail); `lib/group.js` reproducing the golden fixture; the IndexedDB store (§9.5) with its format version and "This shoot was saved by an older version · Start new"; resume after a kill and a re-pick when Android takes back access (§9.8), both matched by `(name, size, lastModified)`; the Details log; the 7-day clear; New shoot (on the phone only); the room check, `persist()` and the wake lock. It stops after grouping, at "Found 35 sets", with each set's thumbnails.
+- **Builds:** the Quick pick | Full shoot switch and additive picks (de-duplicated by `(name, size)`; JPEG only, 2–300); prepare (§9.2 step 2: the tags and frame size from the first 128 KB, the 200 MP guard, a fixed 1.5 MP, stripping the canvas output, the Pi's own check on every copy, fingerprints, a thumbnail); `lib/group.js` reproducing the golden fixture; the IndexedDB store (§9.5) with its format version and "This shoot was saved by an older version · Start new"; resume after a kill and a re-pick when Android takes back access (§9.8), both matched by `(name, size)`; the Details log; the 7-day clear; New shoot (on the phone only); the room check, `persist()` and the wake lock. It stops after grouping, at "Found 35 sets", with each set's thumbnails.
 - **Gate (phone, with Wat Arun's 187 originals):**
   1. Pick all 187. Preparing finishes without a crash, the screen stays on, and Debug shows the time per photo.
-  2. "Found 35 sets". Debug's boundary fingerprint reads `5ddbdd0f`, the CLI's (§12.5).
+  2. "Found 35 sets". Debug's boundary fingerprint reads `dcaf21eb`, the CLI's (§12.5). *Was `5ddbdd0f`, a hash of names, which Android's picker changes (2026-11-30).*
   3. Debug shows "187 of 187 copies pass" the Pi's check, with segments `SOI · DQT×2 · SOF0 · DHT×4 · SOS · EOI`: no APP1 (EXIF), no APP2 (colour profile).
-  4. Kill the app mid-prepare and reopen it: it asks to re-select, and only the unprepared photos are prepared.
+  4. Kill the app mid-prepare and reopen it: it says how many are prepared. Pick the photos again: it says how many it matched and how many are ready, and "Continue preparing" prepares only the rest. Debug's "Stops" says where the app was when it closed.
   5. Close and reopen: the shoot opens as it was, and the Quick pick screen offers it. New shoot empties the phone's storage (Debug: stored 0 photos).
   6. Debug's "Simulate a shoot saved by an older version", then "This shoot was saved by an older version · Start new". *Changed from "I deploy a build with the format version bumped": the live build is only ever built from `main`.*
 - **Found out here:** the picker's limit at 187 (Q4); prepare time per photo on the phone; IndexedDB room and write speed; `createImageBitmap` resize support; whether `persist()` and the wake lock are granted to the installed app.
-- *Built 2026-11-29; waiting for the owner's OK to merge (new storage on the phone).* Before merging, the whole flow ran in headless Chromium on the Pi (`tests/test_full_shoot_e2e.py`): nothing but the app's own files was requested, every stored copy passed `api/shrunk_jpeg.py` with no EXIF and no colour profile, a rotated photo and a 52 MP one came out upright, a killed run prepared only the rest. Wat Arun's 187 originals through the real app gave the CLI's 35 sets exactly (§12.5), at about 0.56 s a photo.
+- *Built 2026-11-29; merged and deployed 2026-11-30 (PR #33, the owner's OK).* Before merging, the whole flow ran in headless Chromium on the Pi (`tests/test_full_shoot_e2e.py`): nothing but the app's own files was requested, every stored copy passed `api/shrunk_jpeg.py` with no EXIF and no colour profile, a rotated photo and a 52 MP one came out upright, a killed run prepared only the rest. Wat Arun's 187 originals through the real app gave the CLI's 35 sets exactly (§12.5), at about 0.56 s a photo.
+- *Gate, first try (2026-11-30, the owner's phone, Chrome 158):* items 1–3 passed on the third run: 187 of 187 prepared, 35 sets, 187 of 187 copies pass with `SOI · DQT×2 · SOF0 · DHT×4 · SOS · EOI`, 0.85 s a photo. The fingerprint differed (`25f3d432`) only because it hashed names; all 34 boundaries match the CLI's by reason and gap. Two runs stopped mid-prepare, at a screenshot and when the screen went off, and resume was unusable: a re-pick matched nothing (LEARNINGS 2026-11-30).
+- *Follow-up (2026-11-30, waiting for the owner's OK):* re-picks matched by `(name, size)`; the re-pick screen with its counts and "Continue preparing"; preparing pauses off screen; the wake lock taken again after any drop; every photo decoded straight to 1.5 MP, the frame header found past 128 KB; Debug records stops, pauses and re-picks; the fingerprint from set sizes and capture times. New browser tests: the renderer crashed mid-photo, then re-picks with new dates (one partial, one not in the shoot) and Continue; preparing paused while hidden, and the wake lock taken again. The owner then redoes items 1–6.
 
 ##### B2b: The set round (sends photos to the Pi)
 
@@ -1254,11 +1259,13 @@ Arun's 187 photos:
 | | |
 |---|---|
 | Sets | 35 and 35, identical; no pair decided differently |
-| Boundary fingerprint | `5ddbdd0f` both |
+| Boundary fingerprint | `dcaf21eb` both, and in the app's Debug (set sizes and capture times; B2a's first fingerprint hashed names: `5ddbdd0f`) |
 | Capture times | 187 of 187 equal (all `exif`: the A7 III writes no sub-seconds) |
 | Same photo, phone vs CLI | dHash: 2 bits at most, 0.11 on average (19 photos differ at all); histogram distance: 0.065 at most, 0.023 on average |
 | Same pair, phone vs CLI | dh: 2 at most, 0.18 on average; dc: 0.037 at most, 0.005 on average |
 | Prepare time | 0.56 s a photo median (headless Chromium on the Pi) |
+| Decoding | Since 2026-11-30 straight to 1.5 MP (`resize 187`), pixels identical to B2a's full decode: the same numbers as above |
+| The owner's phone (2026-11-30) | 35 sets; all 34 boundaries the CLI's, in order, by reason and gap; dh within 2 bits and dc within 0.021 of the CLI's; 0.85 s a photo |
 
 The histograms differ most: Chrome's decoder and canvas resampling are not
 OpenCV's, and the HSV bins are narrow. Both photos of a pair shift together,
