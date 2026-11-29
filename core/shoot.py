@@ -39,16 +39,24 @@ _GEMINI_FIELDS = (
 )
 
 
-def score_group(photos: list[dict], force_spread: bool = False) -> dict:
+def score_group(
+    photos: list[dict],
+    force_spread: bool = False,
+    attempt_timeout_s: float | None = None,
+    deadline: float | None = None,
+) -> dict:
     """
     Score one group with both signal families. No weights are applied.
 
     Args:
         photos:       [{"photo_id", "path"}, ...] in shooting order. `path` is
-                      the compressed copy from ingest().
+                      the compressed copy from ingest(), or the shrunk copy
+                      the phone sent, where it is stored (api/shoot.py).
         force_spread: add Gemini's forced score-spread rule. Off by default in
                       shoot mode (V2-PLAN Q6). Ignored for a one-photo group,
                       where the rule cannot be satisfied.
+        attempt_timeout_s, deadline: the API's Gemini timeout and request
+                      budget (score_vision.score_photos); unset in the CLI.
 
     Returns:
         {"photos": [raw per-photo scores], "gemini_latency_s": float}
@@ -72,6 +80,8 @@ def score_group(photos: list[dict], force_spread: bool = False) -> dict:
         batch_size=len(photos),
         prompt_mode="shoot",
         force_spread=force_spread and len(photos) > 1,
+        attempt_timeout_s=attempt_timeout_s,
+        deadline=deadline,
     )
     latency = time.perf_counter() - t0
 

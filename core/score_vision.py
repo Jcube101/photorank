@@ -33,8 +33,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 load_dotenv()
@@ -56,6 +58,17 @@ BATCH_SIZE    = 8
 # 3 batches max). Override via MAX_CONCURRENCY in .env.
 MAX_CONCURRENCY = int(os.getenv("MAX_CONCURRENCY", "4"))
 AXES_SEMANTIC = ["expression", "composition", "subject_focus"]
+
+# Gemini refuses a request deadline under 10 s (400 INVALID_ARGUMENT, "Minimum
+# allowed deadline is 10s"): google-genai sends the timeout as the server's
+# deadline (X-Server-Timeout) as well as using it on the connection. Measured
+# 2026-11-29: an attempt past its deadline comes back as a 504
+# DEADLINE_EXCEEDED ServerError just before the timeout.
+MIN_ATTEMPT_S = 10
+
+
+class GeminiTimeout(RuntimeError):
+    """A Gemini attempt ran out of time, or no attempt fitted in the time left."""
 
 _SCORE_SCHEMA = """{
   "photo_id": "<filename>",
@@ -297,6 +310,36 @@ def _generation_config(system_instruction: str) -> types.GenerateContentConfig:
     )
 
 
+def _attempt_timeout(full_s: float, deadline: float | None, first: bool) -> float | None:
+    """
+    The timeout for the next attempt, or None if none may start. A retry runs
+    only if a full attempt still fits before `deadline` (time.monotonic());
+    the first attempt may be shorter, but not under MIN_ATTEMPT_S.
+    """
+    if deadline is None:
+        return full_s
+    left = deadline - time.monotonic()
+    if left >= full_s:
+        return full_s
+    if first and left >= MIN_ATTEMPT_S:
+        return left
+    return None
+
+
+def _is_timeout(exc: Exception) -> bool:
+    return (isinstance(exc, genai_errors.APIError) and exc.code == 504) or isinstance(
+        exc, httpx.TimeoutException)
+
+
+def _error_summary(exc: Exception) -> str:
+    """
+    A parse error's kind, for the log, without the reply: its text describes
+    the photos (privacy rule 2). "Score out of range for composition: 11 in
+    {...}" becomes "Score out of range for composition".
+    """
+    return str(exc).split(":", 1)[0].splitlines()[0][:80] if str(exc) else type(exc).__name__
+
+
 def _score_batch(
     client: genai.Client,
     config: types.GenerateContentConfig,
@@ -304,21 +347,40 @@ def _score_batch(
     photo_ids: list[str],
     retries: int = 2,
     strict_ids: bool = False,
+    attempt_timeout_s: float | None = None,
+    deadline: float | None = None,
 ) -> list[dict]:
     """
     One Gemini request, retried on a reply that cannot be parsed. With
     strict_ids, a reply that does not name each photo_id exactly once also
     counts as unparseable and is retried.
+
+    With attempt_timeout_s (Full shoot's API, V2-PLAN §10.1), each attempt
+    has that timeout and a retry starts only if a full attempt still fits
+    before `deadline` (a time.monotonic() value). An attempt that times out
+    raises GeminiTimeout and is not retried here. Without it, nothing changes.
     """
     parts         = _build_batch_prompt(image_paths, photo_ids)
     expected_ids  = list(photo_ids) if strict_ids else None
     last_error    = None
     last_response = ""
+    attempts      = 0
 
     for attempt in range(retries + 1):
+        call_config = config
+        timeout_s = None
+        if attempt_timeout_s is not None:
+            timeout_s = _attempt_timeout(attempt_timeout_s, deadline, first=attempt == 0)
+            if timeout_s is None:
+                if attempt == 0:
+                    raise GeminiTimeout("No time left for a Gemini attempt")
+                break
+            call_config = config.model_copy(
+                update={"http_options": types.HttpOptions(timeout=int(timeout_s * 1000))})
+        attempts += 1
         try:
             response      = client.models.generate_content(
-                model=GEMINI_MODEL, contents=parts, config=config,
+                model=GEMINI_MODEL, contents=parts, config=call_config,
             )
             # .text excludes thought parts; None when no text came back.
             last_response = response.text or ""
@@ -326,11 +388,16 @@ def _score_batch(
         except (ValueError, json.JSONDecodeError) as e:
             last_error = e
             if attempt < retries:
-                print(f"  [score_vision] parse error on attempt {attempt + 1}, retrying: {e}")
+                print(f"  [score_vision] parse error on attempt {attempt + 1}, retrying: "
+                      f"{_error_summary(e)}")
                 time.sleep(1)
+        except Exception as e:
+            if timeout_s is not None and _is_timeout(e):
+                raise GeminiTimeout(f"Gemini attempt timed out after {timeout_s:.0f} s") from None
+            raise
 
     raise RuntimeError(
-        f"Gemini scoring failed after {retries + 1} attempts: {last_error}\n"
+        f"Gemini scoring failed after {attempts} attempts: {last_error}\n"
         f"Last response: {last_response[:500]}"
     )
 
@@ -344,6 +411,8 @@ def _score_labelled_batch(
     config: types.GenerateContentConfig,
     image_paths: list[str | Path],
     photo_ids: list[str],
+    attempt_timeout_s: float | None = None,
+    deadline: float | None = None,
 ) -> list[dict]:
     """
     Score one batch, shown to Gemini as photo_1 ... photo_k (positions within
@@ -360,8 +429,10 @@ def _score_labelled_batch(
     """
     labels = [f"photo_{i}" for i in range(1, len(photo_ids) + 1)]
     names  = dict(zip(labels, photo_ids, strict=True))
+    timing = ({} if attempt_timeout_s is None
+              else {"attempt_timeout_s": attempt_timeout_s, "deadline": deadline})
     rows   = {r["photo_id"]: r for r in _score_batch(client, config, image_paths, labels,
-                                                     strict_ids=True)}
+                                                     strict_ids=True, **timing)}
     if sorted(rows) != sorted(labels):
         raise RuntimeError(
             f"Gemini returned scores for {len(set(rows) & set(labels))} of {len(labels)} photos"
@@ -410,6 +481,8 @@ def score_photos(
     batch_size: int | None = None,
     prompt_mode: str = "default",
     force_spread: bool = True,
+    attempt_timeout_s: float | None = None,
+    deadline: float | None = None,
 ) -> list[dict]:
     """
     Score images via Gemini for semantic attributes only.
@@ -427,6 +500,11 @@ def score_photos(
                      in place of the profile context).
         force_spread: Keep the forced score-spread rule. Only shoot mode may
                      turn it off; set mode always forces spread.
+        attempt_timeout_s, deadline: Full shoot's API only (V2-PLAN §10.1).
+                     Each Gemini attempt times out after attempt_timeout_s
+                     (at least MIN_ATTEMPT_S), and a retry starts only if a
+                     full attempt fits before deadline (time.monotonic()).
+                     Unset, as for /rank and the CLI, nothing times out.
 
     Returns:
         One dict per photo, in input order: photo_id, subject_1_expression,
@@ -439,6 +517,8 @@ def score_photos(
         RuntimeError:     Gemini's reply could not be parsed, or never named
                           every photo exactly once, after retries. Never a
                           partial result.
+        GeminiTimeout:    (a RuntimeError) an attempt timed out, or none fitted
+                          in the time left. Only with attempt_timeout_s.
     """
     if not image_paths:
         return []
@@ -448,6 +528,10 @@ def score_photos(
     size = BATCH_SIZE if batch_size is None else batch_size
     if size < 1:
         raise ValueError(f"batch_size must be at least 1, got {size}")
+    if attempt_timeout_s is not None and attempt_timeout_s < MIN_ATTEMPT_S:
+        raise ValueError(f"attempt_timeout_s must be at least {MIN_ATTEMPT_S}, got {attempt_timeout_s}")
+    timing = ({} if attempt_timeout_s is None
+              else {"attempt_timeout_s": attempt_timeout_s, "deadline": deadline})
     system_instruction = build_system_instruction(profile, prompt_mode, force_spread)
 
     client = genai.Client(api_key=_load_api_key())
@@ -462,7 +546,7 @@ def score_photos(
     def _run(batch_num: int, batch_paths, batch_ids) -> list[dict]:
         t0 = time.perf_counter()
         print(f"  [perf] gemini batch {batch_num}/{n} ({len(batch_paths)} photos) START", file=sys.stderr)
-        scores = _score_labelled_batch(client, config, batch_paths, batch_ids)
+        scores = _score_labelled_batch(client, config, batch_paths, batch_ids, **timing)
         print(f"  [perf] gemini batch {batch_num}/{n} END  {time.perf_counter() - t0:.2f}s", file=sys.stderr)
         return scores
 

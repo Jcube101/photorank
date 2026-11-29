@@ -1,0 +1,27 @@
+# /etc/systemd/system/photorank.service: the PhotoRank API (port 8007).
+# Install and check: deploy/README.md.
+[Unit]
+Description=PhotoRank FastAPI Service
+After=network.target
+
+[Service]
+Type=simple
+User=jcube
+WorkingDirectory=/home/jcube/projects/photorank
+Environment="PATH=/home/jcube/projects/photorank/venv/bin"
+EnvironmentFile=/home/jcube/projects/photorank/.env
+ExecStart=/home/jcube/projects/photorank/venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8007
+Restart=always
+RestartSec=5
+
+# Full shoot's store of shrunk copies (docs/V2-PLAN.md §9.4, CLAUDE.md privacy
+# rule 6). systemd creates /var/lib/photorank owned by jcube with mode 0700 and
+# passes it in $STATE_DIRECTORY; the API keeps the copies in its shoots/
+# subdirectory. UMask makes everything the service creates owner-only (the
+# code also sets 0700/0600 itself).
+StateDirectory=photorank
+StateDirectoryMode=0700
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
