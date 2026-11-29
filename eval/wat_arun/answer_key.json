@@ -2,6 +2,7 @@
   "shoot": "wat_arun",
   "camera": "Sony A7 III, 85mm f/1.4",
   "photo_count": 187,
+  "top10": ["DSC00006","DSC00047","DSC00049","DSC00067","DSC00116","DSC00127","DSC00135","DSC00147","DSC00152","DSC00176"],
   "sets": [
     { "set": 1, "first": "DSC00001", "last": "DSC00004", "pick": "DSC00003" },
     { "set": 2, "first": "DSC00005", "last": "DSC00009", "pick": "DSC00006" },
