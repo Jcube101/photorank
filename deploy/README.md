@@ -2,7 +2,7 @@
 
 | File | Installed as | What it does |
 |---|---|---|
-| `photorank.service` | `/etc/systemd/system/photorank.service` | The API on `127.0.0.1:8007`. Since Full shoot (B1) it also creates the photo store: `StateDirectory=photorank`, `StateDirectoryMode=0700`, `UMask=0077`. |
+| `photorank.service` | `/etc/systemd/system/photorank.service` | The API on `127.0.0.1:8007`. Since Full shoot (B1) it also creates the photo store: `StateDirectory=photorank`, `StateDirectoryMode=0700`, `UMask=0077`; and it has a private `/tmp` (`PrivateTmp=true`), so Quick pick's uploads in flight are invisible to the Pi's other services. |
 | `photorank-sweep.service` | `/etc/systemd/system/photorank-sweep.service` | A oneshot, as `jcube`: `python -m api.shoot_store sweep`. Deletes every shoot whose first upload was 6 days 22 hours ago or more. Standard library only, no `.env`. It can write only to its state directory (`ProtectSystem=strict`, `ProtectHome=read-only`). |
 | `photorank-sweep.timer` | `/etc/systemd/system/photorank-sweep.timer` | Starts the sweep every hour, on the hour (`OnCalendar=hourly`). `Persistent=true`: an hour missed while the Pi was off runs at the next boot. |
 
@@ -48,7 +48,7 @@ sudo systemctl restart photorank.service            # creates /var/lib/photorank
 sudo systemctl enable --now photorank-sweep.timer
 ```
 
-`photorank.service` only gains the three `StateDirectory`/`UMask` lines; diff
+`photorank.service` only gains four lines (`StateDirectory`, `StateDirectoryMode`, `UMask`, `PrivateTmp`); diff
 it first if the live one may have been edited by hand:
 `diff /etc/systemd/system/photorank.service deploy/photorank.service`.
 
@@ -62,6 +62,7 @@ journalctl -u photorank -g "shoot sweep" -n 5       # the API's own sweeps (star
 PYTHONPATH=. ./venv/bin/python -m api.shoot_store status   # counts only: shoots, photos, bytes, ages
 ls -la /var/lib/photorank /var/lib/photorank/shoots
 curl -s http://127.0.0.1:8007/shoot/limits          # "sweep_ok": true
+systemctl show photorank -p PrivateTmp -p StateDirectory -p UMask   # yes, photorank, 0077
 ```
 
 `sweep_ok` turns false if no sweep has succeeded for 2 hours, or the last one

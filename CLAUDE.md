@@ -74,7 +74,7 @@ it did. Never show only a final number.
   `POST /shoot/{id}/sets/{set}`, `DELETE /shoot/{id}` and `GET /shoot/limits`;
   `api/shoot_store.py` keeps the copies in `/var/lib/photorank/shoots/` and
   sweeps them; `api/shrunk_jpeg.py` refuses any upload that isn't a 1.5 MP
-  JPEG with no metadata; `deploy/` has the unit files and the sweep timer
+  JPEG with no metadata; `deploy/` has the unit files (the API has a private `/tmp`) and the sweep timer
   (`deploy/README.md`). Found in B1: Chrome's canvas JPEG embeds an sRGB ICC
   profile, so the phone must strip its output (B2); Gemini enforces the
   per-attempt timeout as the request deadline, minimum 10 s. **Next: B2**

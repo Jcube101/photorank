@@ -152,8 +152,8 @@ Also confirmed today: the unit runs a single uvicorn worker, so Q10 is
 satisfied. Add `--workers 1` explicitly so that stays true.
 
 **Closed 2026-11-29.** Moot: the live unit has `PrivateTmp=no` (`systemctl show photorank -p PrivateTmp`), and the `/tmp` sweep J6 was about was never built: the jobs design was replaced by one request per set (J9), and B1's sweep touches only `/var/lib/photorank/shoots`, so a CLI run's files can't be swept.
-`PrivateTmp=true` is left as optional hardening for Quick pick's temporary
-files (V2-PLAN §9.12). The unit still runs a single uvicorn worker, which
+`PrivateTmp=true` was added anyway on 2026-11-29, as hardening for Quick
+pick's temporary files (the owner's call; `deploy/photorank.service`). The unit still runs a single uvicorn worker, which
 Full shoot's in-memory list of deleted shoots relies on (V2-PLAN §10.1).
 
 ### J7 — should-fix — `DELETE` during scoring, and ingest's second copy

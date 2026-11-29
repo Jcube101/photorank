@@ -23,5 +23,11 @@ StateDirectory=photorank
 StateDirectoryMode=0700
 UMask=0077
 
+# Its own /tmp (and /var/tmp), which no other service on this Pi can see, even
+# the ones running as jcube. Quick pick's uploads pass through it for one
+# request; systemd empties it whenever the service stops, crash included.
+# The Full shoot store is in /var/lib, so it doesn't depend on this.
+PrivateTmp=true
+
 [Install]
 WantedBy=multi-user.target
