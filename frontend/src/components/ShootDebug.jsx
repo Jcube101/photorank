@@ -67,6 +67,8 @@ export default function ShootDebug({ shoot, records, wakeLock, persisted, onSimu
               Simulate a shoot saved by an older version
             </button>
           )}
+          {/* How long Android lets the app read picked photos (picktest.html). */}
+          <a className="btn-secondary" href="/picktest.html">Pick test</a>
         </div>
       </div>
     </details>

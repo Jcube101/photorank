@@ -1682,11 +1682,17 @@ body {
   flex-wrap: wrap;
   gap: 8px;
 }
-.sd-actions button {
+.sd-actions button,
+.sd-actions a {
   flex: 1 1 auto;
   padding: 10px 12px;
   border-radius: 999px;
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+}
+/* The pick test link (picktest.html) looks like the buttons beside it. */
+.sd-actions a {
+  text-align: center;
+  text-decoration: none;
 }

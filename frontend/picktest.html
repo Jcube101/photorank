@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- Nothing on this page may be sent: no fetch, no beacon, no form. -->
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self'; connect-src 'none'; img-src 'self' blob: data:; form-action 'none'; frame-src 'none'; worker-src 'none'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex" />
+    <title>PhotoRank · pick test</title>
+  </head>
+  <body data-state="starting">
+    <!-- The pick test (src/picktest/main.js): how long Android lets PhotoRank
+         read picked photos. Reached from Full shoot's Debug section. Remove it
+         once the pick design is settled (V2-PLAN §11.2, B2a). -->
+    <main class="pt">
+      <a class="pt-back" href="/">← PhotoRank</a>
+      <h1>Pick test</h1>
+      <p class="pt-sub">
+        How long Android lets PhotoRank read the photos you pick. Nothing is sent. Copies are deleted when
+        each test ends. Stay on this screen during a test.
+      </p>
+
+      <fieldset class="pt-modes" id="modes">
+        <legend>1 · After the pick</legend>
+        <label><input type="radio" name="mode" value="prepare" checked /> Prepare at once <small>(as the app does now)</small></label>
+        <label><input type="radio" name="mode" value="wait" /> Wait 60 s, then prepare <small>(as before)</small></label>
+        <label><input type="radio" name="mode" value="copy" /> Copy into the phone's storage, then delete</label>
+      </fieldset>
+
+      <section class="pt-pick">
+        <h2>2 · Pick with</h2>
+        <button type="button" id="pick-photos" disabled>Photo Picker</button>
+        <button type="button" id="pick-files" disabled>Files</button>
+        <button type="button" id="pick-any" class="pt-small" disabled>Files (any type)</button>
+      </section>
+
+      <section class="pt-now" aria-live="polite">
+        <p id="now">Starting…</p>
+        <button type="button" id="stop" hidden>Stop this test</button>
+        <button type="button" id="repick" hidden>Pick the same photos again</button>
+      </section>
+
+      <section class="pt-results">
+        <h2>Results</h2>
+        <pre id="results"></pre>
+        <button type="button" id="copy" disabled>Copy results</button>
+      </section>
+
+      <!-- The Photo Picker input is the app's own (screens/ShootScreen.jsx
+           JPEG_ACCEPT). One non-image type makes Chrome open the Files chooser
+           instead; no accept at all is the fallback. -->
+      <input id="in-photos" type="file" accept="image/jpeg,.jpg,.jpeg" multiple hidden />
+      <input id="in-files" type="file" accept="image/jpeg,.jpg,.jpeg,application/x-photorank-test" multiple hidden />
+      <input id="in-any" type="file" multiple hidden />
+    </main>
+    <script type="module" src="/src/picktest/main.js"></script>
+  </body>
+</html>
