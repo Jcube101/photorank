@@ -81,9 +81,12 @@ it did. Never show only a final number.
   in three** (V2-PLAN §11.2): **B2a merged** (2026-11-30, PR #33; follow-up
   PR #34 made resume work, LEARNINGS 2026-11-30; the gate's second try found
   that Android takes back access to the picked photos when the app leaves the
-  screen mid-prepare, and that its picker takes 100 a pick, so a second
-  follow-up stops the run off screen and asks for a re-pick, waiting for the
-  owner's OK; LEARNINGS 2026-12-02): Full shoot on the phone prepares and
+  screen mid-prepare, and that its picker takes 100 a pick; the second
+  follow-up, PR #35, stopped the run off screen for a re-pick; the third try
+  found that a second pick can take back the first, and that access often
+  survives going home, so a third follow-up prepares each pick before the
+  next and carries on when the photos can still be read, waiting for the
+  owner's OK; LEARNINGS 2026-12-02, 2026-12-03): Full shoot on the phone prepares and
   groups a shoot with nothing sent (`screens/ShootScreen.jsx`; `lib/group.js`
   and `lib/fingerprint.js` port `core/group.py`; `lib/shrunkCheck.js` runs the
   Pi's allowlist on every copy; IndexedDB via `lib/shootStore.js`). On Wat
@@ -580,24 +583,27 @@ near-black `--ink`, olive `--accent`).
   nothing is lost (`src/lib/freshness.js`, SPECS §9.6).
 - **Full shoot on the phone (B2a; V2-PLAN §9, §11.2).** The upload screen
   switches Quick pick | Full shoot (remembered in `localStorage`). Full shoot
-  picks 2–300 JPEGs (more picks add, de-duplicated by name and size, never
-  the date: Android's picker changes it; a repeat keeps its newest `File`;
-  Android's picker takes 100 a pick, and the screens say so),
-  prepares each on the phone (`lib/shootPrepare.js`: a fixed 1.5 MP canvas
+  picks 2–300 JPEGs, **each pick prepared before the picker opens again**
+  (preparing starts on the pick; the sets screen offers "Add more photos";
+  photos still to prepare are never held across a pick, since a second pick
+  can make Android take back the first; de-duplicated by name and size, never
+  the date: Android's picker changes it; Android's picker takes 100 a pick,
+  and the screens say so), prepares each on the phone (`lib/shootPrepare.js`: a fixed 1.5 MP canvas
   copy, stripped, checked with the Pi's own allowlist, fingerprinted), stores
   it in IndexedDB with the shoot record in one transaction, then groups the
   shoot (`lib/group.js`). **Nothing is sent in B2a.** Every photo decodes
   straight to 1.5 MP, and the wake lock is taken again after any drop.
-  **Going off screen mid-prepare means picking again** (the owner,
-  2026-12-02): Android may take back access then, so the run stops after the
-  photo in progress and, back on screen, shows the re-pick screen. A killed
-  run says how many are prepared, matches a re-pick by name and size, says
-  what it matched, and waits for "Continue preparing", which prepares only
-  the rest. A `NotReadableError` is never "couldn't prepare": the app keeps
-  the photos it can still read (one byte each, `readableFiles`) and asks for
-  the rest. Debug records each stop (on screen or in the background,
-  `lib/lastSeen.js`), each loss of access (how many of each pick could still
-  be read) and each re-pick. B5 must expect the originals' handles to be gone
+  **Off screen mid-prepare, it waits, then checks** (the owner, 2026-12-03):
+  back on screen, or after a `NotReadableError`, it reads one byte of each
+  photo still to prepare (`readableFiles`), drops those it can't read and
+  carries on with the rest by itself; only at the end does the re-pick screen
+  ask for the dropped ones. A `NotReadableError` is never "couldn't prepare".
+  A killed run says how many are prepared, matches a re-pick by name and
+  size, says what it matched, offers to add any photos not in the shoot, and
+  waits for "Continue preparing" (no picker while photos are ready), which
+  prepares only the rest. Debug records each pick, each stop (on screen or
+  in the background, `lib/lastSeen.js`), each access check (how many of each
+  pick could still be read) and each re-pick. B5 must expect the originals' handles to be gone
   by the final round and ask for a re-pick (V2-PLAN §9.5). The boundary fingerprint hashes set sizes and capture
   times, never names (Android renames photos). A shoot saved by another format or grouping
   version is never read, only deleted ("saved by an older version · Start
@@ -761,13 +767,13 @@ Rolling back past B1 also needs the sweep timer disabled and the store emptied
 - `api/main.py:_auto_detect_mode()` — 'burst' if ≤6 photos all have capture times within 10 s, else 'set'; each time comes from the `capture_times` field, else the file's EXIF (Exif IFD, via `core/group.py:read_capture_time`)
 - `api/main.py:_sent_capture_times()` — parses the PWA's `capture_times` field; anything malformed is ignored (→ set mode)
 - `frontend/src/lib/captureTime.js:readShootTags()` / `captureMs()` — Full shoot: time, sub-seconds, orientation and the SOF frame size from the first 128 KB (an SOF further in: `frameAfter()` hops segment headers only); the time as `core/group.py` reads it (tested equal)
-- `frontend/src/lib/shoot.js:fileKey()` / `matchRepick()` / `resumeState()` — a picked photo's identity is `(name, size)`, never the date; what a re-pick matched; where a paused run stands
-- `frontend/src/lib/shoot.js:accessRecord()` / `accessSummary()` — what Debug keeps when access is lost: by pick, how many could still be read (no names)
+- `frontend/src/lib/shoot.js:fileKey()` / `matchRepick()` / `resumeState()` — a picked photo's identity is `(name, size)`, never the date; what a re-pick matched (and `others`, those not in the shoot, offered to add); where a paused run stands
+- `frontend/src/lib/shoot.js:accessRecord()` / `accessSummary()` — what Debug keeps from each access check: by pick, how many could still be read (no names)
 - `frontend/src/lib/shootPrepare.js:readableFiles()` — can the browser still read these picked files? one byte each, 8 at a time
 - `frontend/src/lib/group.js:groupPhotos()` — the phone's grouping; must reproduce `tests/fixtures/grouping_golden.json` (change with `core/group.py`)
 - `frontend/src/lib/fingerprint.js:fingerprintRgba()` — dHash + histogram from canvas pixels; equal to `core/group.py` on the same pixels
 - `frontend/src/lib/shootPrepare.js:preparePhoto()` — one Full shoot photo, or why not (`lost` = `NotReadableError`: re-pick)
-- `frontend/src/screens/ShootScreen.jsx` — the Full shoot flow: pick, prepare, resume/re-pick, sets, version screen, New shoot
+- `frontend/src/screens/ShootScreen.jsx` — the Full shoot flow: pick (each prepared at once), prepare with access checks, resume/re-pick, sets with "Add more photos", version screen, New shoot
 - `frontend/src/lib/captureTime.js:readPhotoTags()` — DateTimeOriginal and Orientation from the first 128 KB of an original JPEG; reads no other tag
 - `core/ingest.py:apply_orientation()` — turns stored pixels upright for an EXIF orientation (1–8); `ingest(paths, orientations=)` applies it
 - `api/main.py:_sent_orientations()` — parses the PWA's `orientations` field (values 1–8 only; anything else ignored)

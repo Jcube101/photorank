@@ -4,7 +4,8 @@ as the CLI on a real shoot?
 
 Runs every original through the real app in headless Chromium (Full shoot,
 step B2a: the same decode, canvas, fingerprint and grouping code the phone
-runs), reads the features it stored, and compares them with the CLI's
+runs), picked as on the owner's phone: 100 at a time, each pick prepared
+before "Add more photos" picks the next (--pick). It reads the features it stored, and compares them with the CLI's
 (core/group.py on ingest()'s copies). Reports whether the boundaries are
 identical, how far the two sets of distances differ, and the boundary
 fingerprint the phone's Debug section should show.
@@ -64,7 +65,7 @@ def cli_features(paths: list[Path]) -> list[dict]:
         cleanup(tmp)
 
 
-def phone_features(paths: list[Path], timeout_s: int) -> tuple[list[dict], dict]:
+def phone_features(paths: list[Path], timeout_s: int, pick: int) -> tuple[list[dict], dict]:
     import uvicorn
 
     from api.main import _SpaStaticFiles
@@ -82,8 +83,9 @@ def phone_features(paths: list[Path], timeout_s: int) -> tuple[list[dict], dict]
         while not server.started:
             time.sleep(0.05)
         try:
+            parts = [[str(p) for p in paths[i:i + pick]] for i in range(0, len(paths), pick)]
             spec = {"url": f"http://127.0.0.1:{port}/", "scenario": "run",
-                    "files": [str(p) for p in paths], "timeoutMs": timeout_s * 1000}
+                    "files": parts[0], "batches": parts[1:], "timeoutMs": timeout_s * 1000}
             proc = subprocess.run(["node", str(DRIVER)], input=json.dumps(spec), capture_output=True,
                                   text=True, timeout=timeout_s + 120, check=False)
         finally:
@@ -133,6 +135,8 @@ def main() -> int:
     ap.add_argument("--input", type=Path, required=True)
     ap.add_argument("--limit", type=int, default=0, help="only the first N photos (0 = all)")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds for the browser run")
+    ap.add_argument("--pick", type=int, default=100,
+                    help="photos a pick, as Android's picker allows (default 100); each pick is prepared before the next")
     ap.add_argument("--json", type=Path, help="also write the full comparison here")
     args = ap.parse_args()
 
@@ -144,9 +148,9 @@ def main() -> int:
     cli = cli_features(paths)
     print(f"CLI features: {time.monotonic() - t0:.0f} s")
     t0 = time.monotonic()
-    phone, run = phone_features(paths, args.timeout)
+    phone, run = phone_features(paths, args.timeout, args.pick)
     debug = run["grouped"]["debug"]
-    print(f"phone features (headless Chromium): {time.monotonic() - t0:.0f} s; "
+    print(f"phone features (headless Chromium): {time.monotonic() - t0:.0f} s; picks: {debug.get('Picks')}; "
           f"prepare: {debug.get('Prepare time')}; decoders: {debug.get('Decoders')}")
 
     r = compare(cli, phone)

@@ -4,27 +4,35 @@
 // Reads a spec as JSON on stdin and prints JSON. Every scenario starts on the
 // Quick pick screen, switches to Full shoot and picks `files` (paths: each
 // file's name is its own, its date the file's mtime, so the same path picked
-// twice is the same photo, as on a phone); `more` are picked with "Add more".
+// twice is the same photo, as on a phone). Preparing starts on the pick.
 //
-//   scenario "run"      prepare, wait for the sets; report them, Debug, what is
-//                       stored, and then reload and report what reopens
+//   scenario "run"      prepare, wait for the sets; then pick `more` (and each
+//                       list in `batches`) with "Add more photos" and wait for
+//                       the sets again, then `again`
+//                       (photos already in the shoot); report the sets, Debug,
+//                       what is stored, and then reload and report what reopens
 //   scenario "kill"     crash the page's renderer (as Android closing the app)
 //                       once `killAfter` photos are prepared, open the app
 //                       again, then for each list in `repicks` pick those
 //                       files (as new File objects with a new date, as
 //                       Android's picker gives them), report what the screen
-//                       says, and tap "Continue preparing" if it offers it
+//                       says, tap "Add them" if `addNew` and it offers them,
+//                       and "Continue preparing" if it offers it
 //   scenario "lost"     the picked File objects can't be read (as after
 //                       Android takes back access); pick again and continue
-//   scenario "lostfirst" only the first pick's File objects can't be read (the
-//                       `more` pick can): continue with those, then pick the
-//                       first again and continue
-//   scenario "lostnew"  as "lost", then New shoot, pick `files` and `more`
-//                       again (readable now) and prepare
+//   scenario "lostsome" only the photos named in `unreadable` can't be read:
+//                       it carries on with the rest, then asks for those;
+//                       pick `files` again and continue
+//   scenario "lostnew"  as "lost", then New shoot, pick `files` (readable
+//                       now), then `more` with "Add more photos"
 //   scenario "hidden"   with the page's visibility and wake lock faked: drop
 //                       the wake lock on screen, hide the page mid-run, show
-//                       it again; report decodes, lock requests and the
-//                       re-pick screen, then pick everything again and continue
+//                       it again; report decodes and lock requests; it carries
+//                       on by itself
+//   scenario "hiddenlost" as "hidden", but Android takes back access to every
+//                       picked file while the page is hidden: back on screen
+//                       it asks for them; pick `repick`, tap "Add them" for
+//                       any not in the shoot, and continue
 //   scenario "version"  finish, then "Simulate a shoot saved by an older
 //                       version", reload and tap Start new
 //   scenario "newshoot" finish, then New shoot (confirming)
@@ -33,7 +41,8 @@
 // adds every stored photo record (the shrunk copy as base64) to the output.
 // `requests` in the output lists every request the page made, so a test can
 // check that nothing leaves the phone. DEBUG_STEPS=1 logs each step of
-// "kill" to stderr. Prints {"skip": reason} if Chromium is
+// "kill" to stderr; SHOT_DIR=<dir> saves a screenshot of each screen the
+// driver reads there. Prints {"skip": reason} if Chromium is
 // not installed.
 
 import { createRequire } from "node:module";
@@ -54,7 +63,7 @@ try {
 }
 
 const context = await browser.newContext({ ...devices["Pixel 7"] });
-await context.addInitScript(({ slowMs, lost, fake }) => {
+await context.addInitScript(({ slowMs, revoke, fake }) => {
   window.__decodes = 0;
   if (fake) {
     // The page's visibility and the screen wake lock, under the test's control.
@@ -99,9 +108,14 @@ await context.addInitScript(({ slowMs, lost, fake }) => {
     if (slowMs) await new Promise((r) => setTimeout(r, slowMs));
     return createBitmap.apply(this, args);
   };
-  if (!lost) return;
-  // Only the File objects of the first pick are unreadable: a later pick of
-  // the same photos reads normally, as on a phone.
+  if (!revoke) return;
+  // Android taking back access: File objects of the pick on screen can't be
+  // read once revoked ("all", or by name); a pick made after
+  // window.__freshPick is set reads normally, as on a phone.
+  let revoked = revoke; // "all" | "none" | [names]
+  window.__revoke = (r) => {
+    revoked = r;
+  };
   const fresh = new WeakSet();
   const bad = new WeakSet();
   const files = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files");
@@ -113,7 +127,8 @@ await context.addInitScript(({ slowMs, lost, fake }) => {
       return list;
     },
   });
-  const isBad = (b) => bad.has(b) || (b instanceof File && !fresh.has(b));
+  const isRevoked = (f) => revoked === "all" || (Array.isArray(revoked) && revoked.includes(f.name));
+  const isBad = (b) => bad.has(b) || (b instanceof File && !fresh.has(b) && isRevoked(b));
   const slice = Blob.prototype.slice;
   Blob.prototype.slice = function (...args) {
     const part = slice.apply(this, args);
@@ -128,7 +143,11 @@ await context.addInitScript(({ slowMs, lost, fake }) => {
       "NotReadableError",
     ));
   };
-}, { slowMs: spec.slowMs ?? 0, lost: scenario.startsWith("lost"), fake: scenario === "hidden" });
+}, {
+  slowMs: spec.slowMs ?? 0,
+  revoke: { lost: "all", lostnew: "all", lostsome: spec.unreadable ?? [], hiddenlost: "none" }[scenario] ?? null,
+  fake: scenario.startsWith("hidden"),
+});
 
 const errors = [];
 const requests = [];
@@ -194,6 +213,7 @@ async function stored(withBytes) {
 
 async function readGrouped() {
   await page.waitForSelector(".shoot-sets", { timeout: spec.timeoutMs ?? 120_000 });
+  await shot("sets");
   await page.locator(".shoot-debug summary").click();
   await page.waitForFunction(() => document.querySelector(".shoot-debug dd") !== null);
   await page.waitForTimeout(300); // the fingerprint and storage figures arrive async
@@ -219,38 +239,61 @@ async function pickAndStart() {
   await page.goto(spec.url);
   await page.getByRole("button", { name: "Full shoot" }).click();
   await page.waitForSelector(".shoot-screen .drop-zone");
-  return pickAndPrepare(scenario === "lostfirst");
+  return firstPick(spec.files);
 }
 
-// Pick `files`, then `more` with "Add more" (readable, if `freshMore`), and
-// tap Prepare.
-async function pickAndPrepare(freshMore) {
+// Pick `files` on the pick screen: preparing starts at once, unless the pick
+// can't start a shoot (then it says why and stays).
+async function firstPick(files) {
   const hints = await page.locator(".shoot-screen .drop-zone .drop-hint").allTextContents();
-  await pickInputs().nth(0).setInputFiles(asFiles(spec.files));
-  const afterFirst = await text(".selected-count");
-  const addHint = await text(".shoot-screen .drop-zone .drop-hint");
-  if (freshMore) await page.evaluate(() => { window.__freshPick = true; });
-  if (spec.more?.length) await pickInputs().nth(1).setInputFiles(asFiles(spec.more));
-  const picked = { hints, afterFirst, addHint, count: await text(".selected-count"), notice: await text(".shoot-notice"),
-                   error: await text(".inline-error span:last-child") };
-  const cta = page.locator(".upload-cta");
-  picked.cta = (await cta.textContent()).trim();
-  if (!(await cta.isDisabled())) await cta.click();
-  return picked;
+  const footnote = await text(".shoot-panel .footnote");
+  await pickInputs().nth(0).setInputFiles(asFiles(files));
+  await page.waitForFunction(() => document.querySelector(".inline-error") || !document.querySelector(".shoot-screen .drop-zone"));
+  return { hints, footnote, notice: await text(".shoot-notice"), error: await text(".inline-error span:last-child"),
+           eyebrow: await text(".shoot-panel .eyebrow") };
+}
+
+// On the sets screen: what it offers, then pick `files` with "Add more
+// photos" and wait until they are prepared and grouped (or it says why not).
+async function addMore(files) {
+  await page.waitForSelector(".shoot-sets", { timeout: 120_000 });
+  await page.waitForTimeout(300);
+  await shot("before-add");
+  const before = { title: await text(".shoot-title"), add: await text(".shoot-add"),
+                   hint: await text(".shoot-add + .footnote"), inputs: await pickInputs().count() };
+  await pickInputs().nth(0).setInputFiles(asFiles(files));
+  await page.waitForFunction((title) => document.querySelector(".inline-error")
+    || /already in this shoot\.$/.test(document.querySelector(".shoot-notice")?.textContent ?? "")
+    || (document.querySelector(".shoot-sets") && document.querySelector(".shoot-title")?.textContent !== title),
+  before.title, { timeout: 120_000 });
+  return { before, title: await text(".shoot-title"), notice: await text(".shoot-notice"),
+           error: await text(".inline-error span:last-child") };
 }
 
 const out = { scenario };
 const step = (m) => process.env.DEBUG_STEPS && process.stderr.write(`[step] ${m}\n`);
 out.picked = await pickAndStart();
 
+let shots = 0;
+const shot = async (name) => {
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${scenario}-${++shots}-${name}.png`, fullPage: true });
+};
 // The re-pick screen, as text.
-const repickScreen = async () => ({
+const repickScreen = async () => (await shot("repick"), {
   eyebrow: await text(".shoot-panel .eyebrow"), title: await text(".shoot-title"),
   sub: await text(".shoot-panel .hero-sub"),
   summary: await page.locator(".shoot-repick > div").allTextContents(),
   cta: await text(".shoot-panel .upload-cta"),
   hint: await text(".shoot-panel .footnote"),
+  links: await page.locator(".shoot-panel > .shoot-link").allTextContents(),
 });
+// After a re-pick: tap "Add them" if `add` and it is offered, then report.
+const addOffered = async (shown, add) => {
+  if (!add || !(await page.locator(".shoot-offer button").count())) return;
+  await page.locator(".shoot-offer button").click();
+  await page.waitForFunction(() => !document.querySelector(".shoot-offer"));
+  shown.added = await repickScreen();
+};
 // After "Continue preparing": the sets, or the re-pick screen again.
 const settled = () => page.waitForFunction(() => document.querySelector(".shoot-sets")
   || (document.querySelector(".shoot-panel .eyebrow")?.textContent === "Preparing paused"
@@ -277,6 +320,8 @@ if (scenario === "kill") {
     await page.waitForSelector(".shoot-repick");
     step("repicked");
     const shown = await repickScreen();
+    await addOffered(shown, spec.addNew);
+    shown.cta = await text(".shoot-panel .upload-cta");
     if (shown.cta?.startsWith("Continue preparing")) {
       await page.locator(".shoot-panel .upload-cta").click();
       await settled();
@@ -293,49 +338,65 @@ if (scenario === "kill") {
   await page.waitForSelector(".shoot-repick");
   out.repicked = await repickScreen();
   await page.locator(".shoot-panel .upload-cta").click();
-} else if (scenario === "lostfirst") {
-  // The first photo is the first pick's: it fails at once, the second pick's still read.
-  await page.waitForSelector(".shoot-panel .upload-cta:has-text('Continue preparing')", { timeout: 60_000 });
+} else if (scenario === "lostsome") {
+  // The first photo can't be read: it carries on with those it can still
+  // read, then asks for the rest.
+  await page.waitForSelector(".shoot-panel .upload-cta:has-text('Select photos')", { timeout: 60_000 });
   out.prompt = await repickScreen();
-  await page.locator(".shoot-panel .upload-cta").click();
-  await settled();
-  out.after = await repickScreen();
+  await page.evaluate(() => { window.__freshPick = true; });
   await pickInputs().nth(0).setInputFiles(asFiles(spec.files));
   await page.waitForSelector(".shoot-repick");
   out.repicked = await repickScreen();
   await page.locator(".shoot-panel .upload-cta").click();
 } else if (scenario === "lostnew") {
-  // The owner's sequence (2026-12-02): access lost, New shoot, pick 2 parts, prepare.
+  // The owner's sequence (2026-12-02): access lost, New shoot, pick 2 parts.
   await page.waitForSelector(".shoot-panel .upload-cta:has-text('Select photos')", { timeout: 60_000 });
   out.prompt = await repickScreen();
   await page.getByRole("button", { name: "New shoot" }).click();
   await page.waitForSelector(".shoot-screen .drop-zone");
   out.cleared = await stored(false);
   await page.evaluate(() => { window.__freshPick = true; });
-  out.picked2 = await pickAndPrepare(false);
-} else if (scenario === "hidden") {
+  out.picked2 = await firstPick(spec.files);
+  out.added = await addMore(spec.more);
+} else if (scenario.startsWith("hidden")) {
   await preparedSoFar(1);
   await page.evaluate(() => window.__dropWakeLock());
   await page.waitForTimeout(1500);
   out.dropped = await page.evaluate(() => ({ wake: { ...window.__wake } }));
-  const atHide = await page.evaluate(() => { window.__setVisibility("hidden"); return window.__decodes; });
+  const atHide = await page.evaluate((revoke) => {
+    window.__setVisibility("hidden");
+    if (revoke) window.__revoke("all"); // Android takes back access while away
+    return window.__decodes;
+  }, scenario === "hiddenlost");
   await page.waitForTimeout(2000);
   out.hidden = await page.evaluate((atHide) => ({ atHide, after2s: window.__decodes, wake: { ...window.__wake },
                                                   title: document.querySelector(".shoot-title")?.textContent }), atHide);
+  out.whileHidden = await stored(false);
   await page.evaluate(() => window.__setVisibility("visible"));
-  await page.waitForSelector(".shoot-panel .upload-cta:has-text('Select photos')", { timeout: 30_000 });
-  out.prompt = await repickScreen();
-  out.shown = await page.evaluate(() => ({ decodes: window.__decodes, wake: { ...window.__wake } }));
-  out.beforeRepick = await stored(false);
-  await pickInputs().nth(0).setInputFiles(asNewFiles(spec.files));
-  await page.waitForSelector(".shoot-repick");
-  out.repicked = await repickScreen();
-  await page.locator(".shoot-panel .upload-cta").click();
+  if (scenario === "hiddenlost") {
+    await page.waitForSelector(".shoot-panel .upload-cta:has-text('Select photos')", { timeout: 30_000 });
+    out.prompt = await repickScreen();
+    out.shown = await page.evaluate(() => ({ decodes: window.__decodes, wake: { ...window.__wake } }));
+    await page.evaluate(() => { window.__freshPick = true; });
+    await pickInputs().nth(0).setInputFiles(asNewFiles(spec.repick));
+    await page.waitForSelector(".shoot-repick");
+    out.repicked = await repickScreen();
+    await addOffered(out.repicked, true);
+    await page.locator(".shoot-panel .upload-cta").click();
+  }
+}
+
+if (scenario === "run" && !out.picked.error) {
+  if (spec.more?.length) out.added = await addMore(spec.more);
+  for (const batch of spec.batches ?? []) out.added = await addMore(batch);
+  if (spec.again?.length) out.again = await addMore(spec.again);
 }
 
 if (!out.picked.error) {
   out.grouped = await readGrouped();
   out.stored = await stored(Boolean(spec.exportRecords));
+} else {
+  out.stored = await stored(false);
 }
 
 if (scenario === "run" && out.grouped) {

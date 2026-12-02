@@ -1547,6 +1547,31 @@ body {
   font-size: 14px;
   line-height: 1.4;
 }
+/* "Add more photos" on the sets screen (the shoot's next pick), and "Add
+   them" for photos a re-pick found that aren't in the shoot. */
+.shoot-add {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 999px;
+  padding: 13px;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  cursor: pointer;
+}
+.shoot-add-small {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+.shoot-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 .shoot-link {
   align-self: center;
   border: none;

@@ -5,8 +5,8 @@
 //   format_version    FORMAT_VERSION when saved; any other value is never read (§9.8)
 //   grouping_version  lib/group.js's GROUPING_VERSION when grouped
 //   shoot_id          32 random hex characters
-//   created_at        when the photos were picked (ms): the 7-day clock (§9.5)
-//   status            "preparing" | "grouped"
+//   created_at        when the first photos were picked (ms): the 7-day clock (§9.5)
+//   status            "preparing" | "grouped" ("preparing" again while a later pick is prepared)
 //   files             one entry per picked photo, in pick order:
 //                     {name, size, lastModified, type, upload_name, status}
 //                     status: "pending" | "prepared" | "too_large" | "unprepared" | "not_jpeg"
@@ -15,10 +15,12 @@
 //   notes             what failed, not tied to a photo (wake lock, persist): [{stage, error}]
 //   grouping          lib/group.js groupPhotos() without its per-pair records, or null
 //   stats             prepare timings and decoders, for the Debug section; also
-//                     repicks [{picked, matched, new_dates, other}], stops
-//                     [{prepared, last_seen, discarded}] and access_lost
+//                     picks [photos each pick added], repicks [{picked, matched,
+//                     new_dates, other, added}], stops [{prepared, last_seen,
+//                     discarded}] and access_lost, one per access check
 //                     [{prepared, cause, focus_lost, picks: [{age_s, readable, of}]}]
-//                     (PR #34's shoots also carry paused, a count; nothing reads it)
+//                     (PR #34's shoots also carry paused, a count; nothing reads
+//                     it; shoots before PR #36 have no picks, and repicks no added)
 // Each prepared photo's shrunk copy, thumbnail and fingerprints are a record
 // in the "photos" store, keyed by upload_name.
 
@@ -94,7 +96,7 @@ export function newShoot(files, now, id = newShootId()) {
     grouping: null,
     stats: {
       prepare_ms: [], decoders: {}, segments: {}, checked: 0, passed: 0, largest_original: 0,
-      repicks: [], stops: [], access_lost: [],
+      picks: [], repicks: [], stops: [], access_lost: [],
     },
   };
 }
@@ -129,11 +131,13 @@ export function counts(shoot) {
  * Match a re-pick to the shoot (after a kill, or when Android took back
  * access), by fileKey(): (name, size).
  * @returns {{handles: Map<string, File>, picked: number, matched: number, pending: number,
- *   prepared: number, other: number, newDates: number}}
+ *   prepared: number, other: number, others: File[], newDates: number}}
  *   `handles` maps upload names to the new files. Of the photos matched,
  *   `pending` are still to prepare and `prepared` are done; `newDates` came
  *   back with a different lastModified (kept for the Debug section). `other`
- *   counts picked files that aren't in this shoot.
+ *   counts picked files that aren't in this shoot, and `others` are those
+ *   files, each once, so the screen can offer to add them (the owner,
+ *   2026-12-03).
  */
 export function matchRepick(shoot, picked) {
   const byKey = new Map(shoot.files.map((f) => [fileKey(f), f]));
@@ -142,10 +146,12 @@ export function matchRepick(shoot, picked) {
   let prepared = 0;
   let other = 0;
   let newDates = 0;
+  const others = new Map();
   for (const file of picked) {
     const entry = byKey.get(fileKey(file));
     if (!entry) {
       other += 1;
+      if (!others.has(fileKey(file))) others.set(fileKey(file), file);
       continue;
     }
     if (!handles.has(entry.upload_name)) {
@@ -155,7 +161,7 @@ export function matchRepick(shoot, picked) {
       if (file.lastModified !== entry.lastModified) newDates += 1;
     }
   }
-  return { handles, picked: picked.length, matched: handles.size, pending, prepared, other, newDates };
+  return { handles, picked: picked.length, matched: handles.size, pending, prepared, other, others: [...others.values()], newDates };
 }
 
 /**
@@ -173,12 +179,13 @@ export function resumeState(shoot, hasFile) {
 }
 
 /**
- * What Debug keeps when a run stops for a re-pick (V2-PLAN §9.8): why, and
- * how many of the photos still to prepare could still be read, by pick.
+ * What Debug keeps from each access check (V2-PLAN §9.8): why the run
+ * checked, and how many of the photos still to prepare could still be read,
+ * by pick.
  * @param {object} a
- * @param {number} a.prepared  photos prepared when it stopped
+ * @param {number} a.prepared  photos prepared when it checked
  * @param {"left"|"read"} a.cause  "left": the app went off screen while
- *   preparing; "read": a photo couldn't be read while it was on screen
+ *   preparing (checked on its return); "read": a photo couldn't be read
  * @param {boolean} a.focusLost  the window lost focus during the run (a
  *   notification shade or a screenshot may take focus without hiding the page)
  * @param {Array<{pick: number, pickedAt: number, readable: boolean}>} a.probes

@@ -43,7 +43,8 @@ console.log(JSON.stringify({
   id: s.newShootId(), shoot: { status: shoot.status, v: shoot.format_version, gv: shoot.grouping_version },
   counts: s.counts(shoot),
   repick: { names: [...repick.handles.keys()], picked: repick.picked, matched: repick.matched, pending: repick.pending,
-            prepared: repick.prepared, other: repick.other, newDates: repick.newDates },
+            prepared: repick.prepared, other: repick.other, newDates: repick.newDates,
+            others: repick.others.map((x) => x.name) },
   resume, again: { added: again.added, duplicates: again.duplicates },
   entryKeys: Object.keys(first.files[0]).sort(), stats: Object.keys(shoot.stats).sort(),
   versions: [s.versionProblem(shoot), s.versionProblem(old), s.versionProblem(newer), s.versionProblem(regrouped)],
@@ -96,8 +97,9 @@ def test_a_new_shoot(js):
 
 def test_a_repick_matches_by_name_and_size_whatever_the_date(js):
     # DSC1 is prepared, DSC2 still to prepare; DSC2 came back with a new date.
+    # other.jpg isn't in the shoot: the screen offers to add it (the owner, 2026-12-03).
     assert js["repick"] == {"names": ["DSC1.JPG", "DSC2.JPG"], "picked": 4, "matched": 2, "pending": 1,
-                            "prepared": 1, "other": 1, "newDates": 1}
+                            "prepared": 1, "other": 1, "newDates": 1, "others": ["other.jpg"]}
     # Still to prepare: DSC2 (picked again), DSC1_1 and x.jpeg (not).
     assert js["resume"] == {"jpegs": 4, "prepared": 1, "ready": 1, "missing": 2}
     assert js["again"] == {"added": 0, "duplicates": 2}
@@ -105,8 +107,8 @@ def test_a_repick_matches_by_name_and_size_whatever_the_date(js):
 
 def test_what_a_shoot_stores(js):
     assert js["entryKeys"] == ["lastModified", "name", "size", "status", "type", "upload_name"]
-    assert js["stats"] == ["access_lost", "checked", "decoders", "largest_original", "passed", "prepare_ms",
-                           "repicks", "segments", "stops"]
+    assert js["stats"] == ["access_lost", "checked", "decoders", "largest_original", "passed", "picks",
+                           "prepare_ms", "repicks", "segments", "stops"]
 
 
 def test_versions_and_expiry(js):
