@@ -12,6 +12,20 @@ export async function storageEstimate() {
 }
 
 /**
+ * Is this app's storage already persistent? true, false, or null if
+ * unsupported. Only reads; never asks (Chrome keeps a grant, so a reopened
+ * app reads it here: LEARNINGS 2026-12-02).
+ */
+export async function isPersisted() {
+  try {
+    const v = await navigator.storage?.persisted?.();
+    return typeof v === "boolean" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Ask Chrome not to evict this app's storage when the phone runs low. An
  * installed PWA is usually granted it. true, false, or null if unsupported.
  */

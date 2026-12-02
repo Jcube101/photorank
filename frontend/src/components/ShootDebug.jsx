@@ -1,13 +1,14 @@
 // Full shoot's collapsible "Debug" section, kept until step B6 (the owner,
 // 2026-11-29). What the gates need to read off the phone: prepare times,
 // which decoder ran, whether every copy passes the Pi's check and its JPEG
-// segments, storage, the wake lock, re-picks and how earlier runs stopped,
+// segments, storage, the wake lock, re-picks, how earlier runs stopped and
+// how many photos Android still let it read when a run lost access,
 // and the sets' boundaries with a short fingerprint to compare with the
 // CLI's (V2-PLAN §12.5). It names photos but never shows a pixel, and
 // nothing here is sent.
 
 import { useEffect, useState } from "react";
-import { FORMAT_VERSION, boundaryFingerprint, counts, setsFromGrouping, timingStats } from "../lib/shoot.js";
+import { FORMAT_VERSION, accessSummary, boundaryFingerprint, counts, setsFromGrouping, timingStats } from "../lib/shoot.js";
 import { GROUPING_VERSION } from "../lib/group.js";
 import { formatBytes, storageEstimate } from "../lib/storageInfo.js";
 import { storedSize } from "../lib/shootStore.js";
@@ -76,7 +77,9 @@ export default function ShootDebug({ shoot, records, wakeLock, persisted, onSimu
 export function debugLines({ shoot, records, wakeLock, persisted, estimate, stored, fingerprint }) {
   const rows = [["Versions", `format ${FORMAT_VERSION}, grouping ${GROUPING_VERSION}`]];
   if (estimate) rows.push(["Storage", `${formatBytes(estimate.usage)} used of ${formatBytes(estimate.quota)}`]);
-  rows.push(["Persistent storage", persisted === null || persisted === undefined ? "unknown" : persisted ? "granted" : "refused"]);
+  // Chrome's own answer, read when the screen opens and after asking: never
+  // "unknown" just because the app was reopened (LEARNINGS 2026-12-02).
+  rows.push(["Persistent storage", persisted === undefined ? "unknown" : persisted === null ? "unsupported" : persisted ? "granted" : "not granted"]);
   rows.push(["Wake lock", wakeLock ?? "not requested"]);
   if (!shoot) return rows;
   const c = counts(shoot);
@@ -90,7 +93,7 @@ export function debugLines({ shoot, records, wakeLock, persisted, estimate, stor
   }
   const decoders = Object.entries(shoot.stats.decoders);
   if (decoders.length) rows.push(["Decoders", decoders.map(([d, n]) => `${d} ${n}`).join(", ")]);
-  if (shoot.stats.paused) rows.push(["Paused off screen", `${shoot.stats.paused} time${shoot.stats.paused === 1 ? "" : "s"}`]);
+  if (shoot.stats.access_lost?.length) rows.push(["Access lost", shoot.stats.access_lost.map(accessSummary).join("; ")]);
   if (shoot.stats.stops?.length) {
     rows.push(["Stops", shoot.stats.stops.map((x) => `after ${x.prepared} prepared, ${x.last_seen}${x.discarded ? ", Chrome discarded the page" : ""}`).join("; ")]);
   }

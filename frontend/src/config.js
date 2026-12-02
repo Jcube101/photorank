@@ -112,6 +112,7 @@ export function axisLabel(key) {
 export const SHOOT = Object.freeze({
   MIN_PHOTOS: 2,
   MAX_PHOTOS: 300,
+  PICK_MAX: 100, // Android's photo picker takes at most this many in one pick (the owner, 2026-12-02)
   SMALL_SHOOT_MAX: 40, // a shoot this small skips the set round (B3)
   JPEG_QUALITY: 0.85,
   GUARD_PIXELS: 200_000_000, // larger frames are never decoded (§9.2)

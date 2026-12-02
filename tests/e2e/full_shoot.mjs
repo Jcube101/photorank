@@ -14,11 +14,17 @@
 //                       files (as new File objects with a new date, as
 //                       Android's picker gives them), report what the screen
 //                       says, and tap "Continue preparing" if it offers it
-//   scenario "lost"     the first pick's File objects can't be read (as after
+//   scenario "lost"     the picked File objects can't be read (as after
 //                       Android takes back access); pick again and continue
-//   scenario "hidden"   with the page's visibility and wake lock faked: hide
-//                       the page mid-run, then show it, then drop the wake
-//                       lock while on screen; report decodes and lock requests
+//   scenario "lostfirst" only the first pick's File objects can't be read (the
+//                       `more` pick can): continue with those, then pick the
+//                       first again and continue
+//   scenario "lostnew"  as "lost", then New shoot, pick `files` and `more`
+//                       again (readable now) and prepare
+//   scenario "hidden"   with the page's visibility and wake lock faked: drop
+//                       the wake lock on screen, hide the page mid-run, show
+//                       it again; report decodes, lock requests and the
+//                       re-pick screen, then pick everything again and continue
 //   scenario "version"  finish, then "Simulate a shoot saved by an older
 //                       version", reload and tap Start new
 //   scenario "newshoot" finish, then New shoot (confirming)
@@ -122,7 +128,7 @@ await context.addInitScript(({ slowMs, lost, fake }) => {
       "NotReadableError",
     ));
   };
-}, { slowMs: spec.slowMs ?? 0, lost: scenario === "lost", fake: scenario === "hidden" });
+}, { slowMs: spec.slowMs ?? 0, lost: scenario.startsWith("lost"), fake: scenario === "hidden" });
 
 const errors = [];
 const requests = [];
@@ -213,10 +219,19 @@ async function pickAndStart() {
   await page.goto(spec.url);
   await page.getByRole("button", { name: "Full shoot" }).click();
   await page.waitForSelector(".shoot-screen .drop-zone");
+  return pickAndPrepare(scenario === "lostfirst");
+}
+
+// Pick `files`, then `more` with "Add more" (readable, if `freshMore`), and
+// tap Prepare.
+async function pickAndPrepare(freshMore) {
+  const hints = await page.locator(".shoot-screen .drop-zone .drop-hint").allTextContents();
   await pickInputs().nth(0).setInputFiles(asFiles(spec.files));
   const afterFirst = await text(".selected-count");
+  const addHint = await text(".shoot-screen .drop-zone .drop-hint");
+  if (freshMore) await page.evaluate(() => { window.__freshPick = true; });
   if (spec.more?.length) await pickInputs().nth(1).setInputFiles(asFiles(spec.more));
-  const picked = { afterFirst, count: await text(".selected-count"), notice: await text(".shoot-notice"),
+  const picked = { hints, afterFirst, addHint, count: await text(".selected-count"), notice: await text(".shoot-notice"),
                    error: await text(".inline-error span:last-child") };
   const cta = page.locator(".upload-cta");
   picked.cta = (await cta.textContent()).trim();
@@ -234,6 +249,7 @@ const repickScreen = async () => ({
   sub: await text(".shoot-panel .hero-sub"),
   summary: await page.locator(".shoot-repick > div").allTextContents(),
   cta: await text(".shoot-panel .upload-cta"),
+  hint: await text(".shoot-panel .footnote"),
 });
 // After "Continue preparing": the sets, or the re-pick screen again.
 const settled = () => page.waitForFunction(() => document.querySelector(".shoot-sets")
@@ -277,17 +293,44 @@ if (scenario === "kill") {
   await page.waitForSelector(".shoot-repick");
   out.repicked = await repickScreen();
   await page.locator(".shoot-panel .upload-cta").click();
+} else if (scenario === "lostfirst") {
+  // The first photo is the first pick's: it fails at once, the second pick's still read.
+  await page.waitForSelector(".shoot-panel .upload-cta:has-text('Continue preparing')", { timeout: 60_000 });
+  out.prompt = await repickScreen();
+  await page.locator(".shoot-panel .upload-cta").click();
+  await settled();
+  out.after = await repickScreen();
+  await pickInputs().nth(0).setInputFiles(asFiles(spec.files));
+  await page.waitForSelector(".shoot-repick");
+  out.repicked = await repickScreen();
+  await page.locator(".shoot-panel .upload-cta").click();
+} else if (scenario === "lostnew") {
+  // The owner's sequence (2026-12-02): access lost, New shoot, pick 2 parts, prepare.
+  await page.waitForSelector(".shoot-panel .upload-cta:has-text('Select photos')", { timeout: 60_000 });
+  out.prompt = await repickScreen();
+  await page.getByRole("button", { name: "New shoot" }).click();
+  await page.waitForSelector(".shoot-screen .drop-zone");
+  out.cleared = await stored(false);
+  await page.evaluate(() => { window.__freshPick = true; });
+  out.picked2 = await pickAndPrepare(false);
 } else if (scenario === "hidden") {
   await preparedSoFar(1);
-  const atHide = await page.evaluate(() => { window.__setVisibility("hidden"); return window.__decodes; });
-  await page.waitForTimeout(2000);
-  out.hidden = await page.evaluate((atHide) => ({ atHide, after2s: window.__decodes, wake: { ...window.__wake } }), atHide);
-  await page.evaluate(() => window.__setVisibility("visible"));
-  await page.waitForTimeout(300);
-  out.shown = await page.evaluate(() => ({ decodes: window.__decodes, wake: { ...window.__wake } }));
   await page.evaluate(() => window.__dropWakeLock());
   await page.waitForTimeout(1500);
   out.dropped = await page.evaluate(() => ({ wake: { ...window.__wake } }));
+  const atHide = await page.evaluate(() => { window.__setVisibility("hidden"); return window.__decodes; });
+  await page.waitForTimeout(2000);
+  out.hidden = await page.evaluate((atHide) => ({ atHide, after2s: window.__decodes, wake: { ...window.__wake },
+                                                  title: document.querySelector(".shoot-title")?.textContent }), atHide);
+  await page.evaluate(() => window.__setVisibility("visible"));
+  await page.waitForSelector(".shoot-panel .upload-cta:has-text('Select photos')", { timeout: 30_000 });
+  out.prompt = await repickScreen();
+  out.shown = await page.evaluate(() => ({ decodes: window.__decodes, wake: { ...window.__wake } }));
+  out.beforeRepick = await stored(false);
+  await pickInputs().nth(0).setInputFiles(asNewFiles(spec.files));
+  await page.waitForSelector(".shoot-repick");
+  out.repicked = await repickScreen();
+  await page.locator(".shoot-panel .upload-cta").click();
 }
 
 if (!out.picked.error) {

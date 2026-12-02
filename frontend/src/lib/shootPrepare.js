@@ -55,6 +55,37 @@ export function targetSize(w, h) {
 const isLost = (error) => error && typeof error === "object" && error.name === "NotReadableError";
 
 /**
+ * Can the browser still read this picked file? Reads its first byte; false on
+ * any error, or with no answer within `timeoutMs`. Never throws. Used after
+ * Android takes back access, to see which picks it took (V2-PLAN §9.8).
+ */
+export async function canRead(file, timeoutMs = 3000) {
+  let timer;
+  try {
+    return await Promise.race([
+      file.slice(0, 1).arrayBuffer().then(() => true, () => false),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** canRead() for each file, `limit` at a time: booleans in the files' order. */
+export async function readableFiles(files, limit = 8) {
+  const out = new Array(files.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < files.length) {
+      const i = next++;
+      out[i] = await canRead(files[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, files.length) }, worker));
+  return out;
+}
+
+/**
  * @param {File} file  The original, picked on this phone.
  * @param {string} uploadName  Its upload name (lib/uploadNames.js), the record's key.
  * @returns {Promise<{status: "prepared"|"too_large"|"unprepared"|"lost",

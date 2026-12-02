@@ -57,6 +57,15 @@ console.log(JSON.stringify({
   timing: s.timingStats([30, 10, 20, 100]),
   stages: s.stageCounts([{ failures: [{ stage: "Decode" }, { stage: "Decode" }, { stage: "Strip" }] }, { failures: [{ stage: "Decode" }] }]),
   plain: [s.plainError(new DOMException("gone", "NotReadableError")), s.plainError("truncated"), s.plainError(undefined)],
+  // Pick 2 (12 s ago) still reads, pick 1 (3 min ago) doesn't; listed oldest first.
+  access: s.accessRecord({ prepared: 0, cause: "read", focusLost: true, now: 200_000, probes: [
+    { pick: 2, pickedAt: 188_000, readable: true }, { pick: 1, pickedAt: 20_000, readable: false },
+    { pick: 1, pickedAt: 20_000, readable: false }, { pick: 2, pickedAt: 188_000, readable: true }] }),
+  left: s.accessSummary(s.accessRecord({ prepared: 49, cause: "left", focusLost: true, now: 60_000,
+    probes: [{ pick: 1, pickedAt: 15_000, readable: false }] })),
+  none: s.accessSummary(s.accessRecord({ prepared: 3, cause: "read", focusLost: false, now: 0, probes: [] })),
+  focus: s.accessSummary(s.accessRecord({ prepared: 0, cause: "read", focusLost: true, now: 300_000, probes: [
+    { pick: 1, pickedAt: 0, readable: false }, { pick: 2, pickedAt: 290_000, readable: true }] })),
 }));
 """
 
@@ -96,7 +105,7 @@ def test_a_repick_matches_by_name_and_size_whatever_the_date(js):
 
 def test_what_a_shoot_stores(js):
     assert js["entryKeys"] == ["lastModified", "name", "size", "status", "type", "upload_name"]
-    assert js["stats"] == ["checked", "decoders", "largest_original", "passed", "paused", "prepare_ms",
+    assert js["stats"] == ["access_lost", "checked", "decoders", "largest_original", "passed", "prepare_ms",
                            "repicks", "segments", "stops"]
 
 
@@ -123,3 +132,12 @@ def test_debug_summaries(js):
     assert js["timing"] == {"count": 4, "mean": 40, "median": 25, "max": 100}
     assert js["stages"] == [["Decode", 2], ["Strip", 1]]
     assert js["plain"] == [{"name": "NotReadableError", "message": "gone"}, "truncated", None]
+
+
+def test_what_debug_keeps_when_access_is_lost(js):
+    # Counts and ages by pick, oldest first: no names, no file details.
+    assert js["access"] == {"prepared": 0, "cause": "read", "focus_lost": True,
+                            "picks": [{"age_s": 180, "readable": 0, "of": 2}, {"age_s": 12, "readable": 2, "of": 2}]}
+    assert js["left"] == "after 49 prepared, off screen; on return, readable: 0 of 1 picked 45 s before"
+    assert js["none"] == "after 3 prepared, on screen; readable: none to check"
+    assert js["focus"] == "after 0 prepared, on screen (focus lost first); readable: 0 of 1 picked 5 min before, 1 of 1 picked 10 s before"
