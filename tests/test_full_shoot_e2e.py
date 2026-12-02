@@ -10,9 +10,13 @@ What must hold (docs/V2-PLAN.md §9.2, §9.5, §9.8, §11.2 B2a):
 - A killed run (the renderer crashed mid-photo) reopens saying how many are
   prepared; a new pick, with new file dates as Android's picker gives them,
   is matched and counted, and "Continue preparing" prepares only the rest.
-  Lost access asks for a new pick. Preparing pauses while the app is off
-  screen, and the wake lock is taken again. A shoot from another version is
-  never read; New shoot empties the phone's storage.
+- Going off screen mid-run stops it after the photo in progress and, back on
+  screen, asks for a new pick (Android may take back access then, LEARNINGS
+  2026-12-02). Lost access asks for a new pick of what can't be read, and
+  keeps what can; Debug says how many of each pick could still be read. New
+  shoot after lost access starts clean. The wake lock is taken again after a
+  drop. A shoot from another version is never read; New shoot empties the
+  phone's storage.
 
 Needs node, the frontend dev dependencies and Chromium:
     cd frontend && npm install && npx playwright install chromium
@@ -22,6 +26,7 @@ import base64
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -141,6 +146,9 @@ def test_nothing_leaves_the_phone(run):
 
 def test_picks_add_up_and_repeats_are_skipped(run):
     out, _ = run
+    # Android's picker takes 100 at a time (the owner, 2026-12-02).
+    assert out["picked"]["hints"] == ["JPEG · 2–300 photos", "Up to 100 at a time; add more after."]
+    assert out["picked"]["addHint"] == "Tap to add more · up to 100 at a time"
     assert out["picked"]["afterFirst"] == "4 photos picked"
     assert out["picked"]["count"] == "9 photos picked"      # 7 + the 52 MP + the 240 MP; the PNG isn't counted
     assert out["picked"]["notice"] == "1 already picked, skipped · 1 not JPEG, will be left out."
@@ -218,6 +226,10 @@ def test_it_reopens_after_a_reload_and_quick_pick_offers_it(run):
     assert out["reopened"]["title"] == out["grouped"]["title"]
     assert [s["photos"] for s in out["reopened"]["sets"]] == [s["photos"] for s in out["grouped"]["sets"]]
     assert out["card"].startswith("Your shoot from ") and out["card"].endswith("· 9 photosOpen")
+    # Chrome's answer, read again on reopening: never "unknown" (LEARNINGS 2026-12-02).
+    persisted = out["grouped"]["debug"]["Persistent storage"]
+    assert persisted in ("granted", "not granted")
+    assert out["reopened"]["debug"]["Persistent storage"] == persisted
 
 
 def _photos_word(n):
@@ -241,7 +253,7 @@ def test_a_killed_run_resumes_from_a_new_pick_and_prepares_only_the_rest(site, t
         "eyebrow": "Preparing paused", "title": f"{done} of 7 prepared.",
         "sub": f"PhotoRank stopped before it finished. The {done} prepared photos are kept. "
                f"Pick the shoot's photos again to prepare the other {7 - done}.",
-        "summary": [], "cta": "Select photos"}
+        "summary": [], "cta": "Select photos", "hint": "Up to 100 at a time; add more after."}
 
     first, second = out["steps"]
     assert first["title"] == f"{done} of 7 prepared."
@@ -252,7 +264,7 @@ def test_a_killed_run_resumes_from_a_new_pick_and_prepares_only_the_rest(site, t
     assert first["cta"] == f"Continue preparing {_photos_word(5 - done)}"
     # It prepared those, then asks for the two not picked.
     assert first["after"]["title"] == "5 of 7 prepared."
-    assert first["after"]["sub"] == "2 photos still to prepare weren't picked again. Pick them to finish."
+    assert first["after"]["sub"] == "Pick the shoot's photos again to prepare the other 2. Those already prepared are skipped."
     assert first["after"]["cta"] == "Select photos"
     assert second["summary"] == ["You picked 7 photos: all are in this shoot.",
                                  "5 of 7 are already prepared; 2 are ready to prepare."]
@@ -272,24 +284,83 @@ def test_lost_access_asks_for_a_new_pick(site, tmp_path):
     assert out["errors"] == []
     assert out["prompt"]["title"] == "Couldn't read these photos."
     assert out["prompt"]["sub"] == "Android lost access to these photos — pick them again."
+    assert out["prompt"]["cta"] == "Select photos"
     assert out["repicked"]["summary"] == ["You picked 7 photos: all are in this shoot.",
                                           "0 of 7 are already prepared; 7 are ready to prepare."]
     assert out["repicked"]["cta"] == "Continue preparing 7 photos"
     assert out["grouped"]["title"] == "Found 3 sets in 7 photos."
     assert out["grouped"]["details"] == []                          # not "couldn't prepare"
-    assert "Stops" not in out["grouped"]["debug"]                   # it never closed
+    debug = out["grouped"]["debug"]
+    assert "Stops" not in debug                                     # it never closed
+    assert re.fullmatch(r"after 0 prepared, on screen; readable: 0 of 7 picked \d+ s before", debug["Access lost"])
 
 
-def test_preparing_pauses_off_screen_and_keeps_the_screen_on(site, tmp_path):
+def test_lost_access_to_one_pick_keeps_the_other(site, tmp_path):
+    # Android took back the first pick only, as most likely happened on the
+    # owner's phone after New shoot (LEARNINGS 2026-12-02): the first photo
+    # fails at 0 prepared, and the second pick's 3 can still be read.
+    photos = _shoot_photos()
+    out = _drive(site, tmp_path, "lostfirst", photos[:4], photos[4:])
+    assert out["errors"] == []
+    assert out["prompt"] == {
+        "eyebrow": "Preparing paused", "title": "0 of 7 prepared.",
+        "sub": "Android took back access to 4 of the photos still to prepare. "
+               "Continue with the 3 it can still read, then pick the others again.",
+        "summary": [], "cta": "Continue preparing 3 photos", "hint": "Up to 100 at a time; add more after."}
+    assert out["after"]["title"] == "3 of 7 prepared."
+    assert out["after"]["sub"] == "Pick the shoot's photos again to prepare the other 4. Those already prepared are skipped."
+    assert out["after"]["cta"] == "Select photos"
+    assert out["repicked"]["summary"] == ["You picked 4 photos: all are in this shoot.",
+                                          "3 of 7 are already prepared; 4 are ready to prepare."]
+    assert out["grouped"]["title"] == "Found 3 sets in 7 photos."
+    assert out["grouped"]["details"] == []
+    assert re.fullmatch(r"after 0 prepared, on screen; readable: 0 of 4 picked \d+ s before, 3 of 3 picked \d+ s before",
+                        out["grouped"]["debug"]["Access lost"])
+
+
+def test_new_shoot_after_lost_access_starts_clean(site, tmp_path):
+    # The owner's sequence: access lost, New shoot, pick in two parts, prepare.
+    photos = _shoot_photos()
+    out = _drive(site, tmp_path, "lostnew", photos[:4], photos[4:])
+    assert out["errors"] == []
+    assert out["prompt"]["title"] == "Couldn't read these photos."
+    assert out["cleared"] == {"shoots": [], "photos": [], "originals": 0}
+    assert out["picked2"]["count"] == "7 photos picked" and out["picked2"]["cta"] == "Prepare 7 photos"
+    assert out["grouped"]["title"] == "Found 3 sets in 7 photos."
+    assert out["grouped"]["details"] == []
+    debug = out["grouped"]["debug"]
+    assert debug["Photos"] == "7 picked, 7 prepared, 0 to prepare, 0 left out"
+    assert not {"Access lost", "Re-picks", "Stops"} & set(debug)    # nothing from the old shoot
+    assert len(out["stored"]["photos"]) == 7
+
+
+def test_going_off_screen_stops_and_asks_for_a_new_pick(site, tmp_path):
     out = _drive(site, tmp_path, "hidden", _shoot_photos(), slowMs=600)
     assert out["errors"] == []
+    assert out["dropped"]["wake"]["requests"] == 2                  # taken again after a drop on screen
     hidden = out["hidden"]
     assert hidden["after2s"] - hidden["atHide"] <= 1                # only the photo already started
-    assert hidden["wake"] == {"requests": 1, "releases": 1}         # dropped on hide, not asked while hidden
-    assert out["shown"]["wake"]["requests"] == 2                    # taken again on return
-    assert out["dropped"]["wake"]["requests"] == 3                  # and after a drop on screen
+    assert hidden["wake"]["requests"] == 2                          # not asked while hidden
+    # Back on screen: straight to the re-pick screen, nothing more decoded.
+    done = len(out["beforeRepick"]["photos"])
+    assert 1 <= done <= 3
+    assert out["shown"]["decodes"] == hidden["after2s"]
+    assert out["prompt"] == {
+        "eyebrow": "Preparing paused", "title": f"{done} of 7 prepared.",
+        "sub": f"PhotoRank went off screen while preparing, so the photos need picking again. "
+               f"The {_photos_word(done).replace('photo', 'prepared photo')} {'is' if done == 1 else 'are'} kept. "
+               f"Pick the shoot's photos again to prepare the other {7 - done}.",
+        "summary": [], "cta": "Select photos", "hint": "Up to 100 at a time; add more after."}
+    assert out["repicked"]["summary"] == ["You picked 7 photos: all are in this shoot.",
+                                          f"{done} of 7 are already prepared; {7 - done} are ready to prepare."]
+    assert out["repicked"]["cta"] == f"Continue preparing {_photos_word(7 - done)}"
     assert out["grouped"]["title"] == "Found 3 sets in 7 photos."
-    assert out["grouped"]["debug"]["Paused off screen"] == "1 time"
+    debug = out["grouped"]["debug"]
+    # In Chromium access survives going off screen; on the phone this says whether it did.
+    assert re.fullmatch(rf"after {done} prepared, off screen; on return, readable: {7 - done} of {7 - done} picked \d+ s before",
+                        debug["Access lost"])
+    assert debug["Re-picks"] == "7 picked, 7 in this shoot (7 with a new date), 0 not"
+    assert "Paused off screen" not in debug
 
 
 def test_a_shoot_from_another_version_is_never_read_only_deleted(site, tmp_path):

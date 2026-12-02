@@ -158,7 +158,7 @@ The existing `compressAll()` is already sequential. Full shoot mode reuses
 
 ### 5.3 Selection limits
 
-- Full shoot accepts **2–300** files (proposed; Q2). Selection is **additive**: "Add more photos" appends and dedupes. This is a mitigation if a phone's picker caps a single selection (Q4).
+- Full shoot accepts **2–300** files (proposed; Q2). Selection is **additive**: "Add more photos" appends and dedupes. This is a mitigation if a phone's picker caps a single selection (Q4; Android's does, at 100, 2026-12-02).
 - v1 keeps its 2–20 limit.
 
 ---
@@ -459,8 +459,11 @@ the default, unchanged) | **Full shoot**. Full shoot takes 2–300 JPEGs (HEIC
 is out of scope, §9.11). **Add more photos** opens the picker again and
 appends, deduped by `(name, size)`, because one pick may be
 capped. Not by `lastModified`: Android's picker can give the same photo a new
-date on each pick (LEARNINGS 2026-11-30). Whether Android's picker takes all
-187 at once is untested (Q4).
+date on each pick (LEARNINGS 2026-11-30). Android's photo picker takes at
+most 100 photos in one pick (Q4, answered on the owner's phone 2026-12-02), so
+the pick and re-pick screens say "Up to 100 at a time; add more after." A
+photo picked again takes its newest `File`: Android may no longer let the app
+read the older one (LEARNINGS 2026-12-02).
 
 **2. Prepare, one photo at a time.** This extends `src/compress.js` and
 `src/lib/captureTime.js` (§5):
@@ -472,7 +475,7 @@ date on each pick (LEARNINGS 2026-11-30). Whether Android's picker takes all
 - From the same canvas: the 64 × 64 downscale for the dHash and HSV histogram (§7.2), and a 320 px thumbnail for the review screen. The canvas draws with `imageSmoothingQuality: "high"`. The 64 × 64 is OpenCV's `INTER_AREA`, ported to JS and computed in float32 as OpenCV does (`lib/fingerprint.js`): on the same pixels it matches `core/group.py` exactly (`tests/test_fingerprint_js.py`). The phone's pixels come from Chrome's decoder and canvas, so §12.5 checks the sets on a real shoot.
 - Store the shrunk JPEG, thumbnail, capture time and its source, and fingerprints on the phone (§9.5) before starting the next photo. Then release the bitmap and the canvas.
 - **Screen wake lock** (`navigator.wakeLock`) from here until the final round returns, taken again whenever the page comes back to the front or regains focus, and a second after any drop while it's on screen. If it is refused, the run continues, the preparing screen says the screen may turn off, and Details says why.
-- **Pause off screen.** No photo is started while the app is hidden (screen off, another app, a screenshot's editor); the run carries on when it is back. A renderer decoding photos in the background is what Android closes first (LEARNINGS 2026-11-30). If it is closed anyway, only the photo in progress is lost. *Added 2026-11-30.*
+- **Stop off screen.** If the app goes off screen during preparing (screen off, another app, a screenshot's editor, the notification shade when it hides the page), the run stops after the photo in progress, which is kept. Android may take back access to every picked photo then (LEARNINGS 2026-12-02), so back on screen the app goes straight to the re-pick screen, and every photo still to prepare is picked again (*the owner, 2026-12-02*). The preparing screen says "Stay on this screen; if you leave, you'll need to pick the photos again to continue." Before the re-pick screen, the app reads one byte of each photo still to prepare and keeps the counts by pick for Debug ("Access lost"), so the phone shows whether access really was gone. *Changed 2026-12-02 from "pause off screen and carry on when back" (2026-11-30): on the phone, access was gone when it came back.*
 - **Originals stay on the phone.** Their `File` handles stay in memory, for the shortlist copies (§9.5).
 
 **3. Group** on the phone with `src/lib/group.js`, a port of `core/group.py`
@@ -673,11 +676,21 @@ before the final round), the review screen says "Re-select your photos to add
 the originals". The re-pick is matched by `(name, size)`, and
 only shortlisted originals are copied.
 
+*Impact of 2026-12-02 on B5 (LEARNINGS 2026-12-02):* Android can take back
+the handles whenever the app leaves the screen, and maybe when the user picks
+again. The final round returns minutes after preparing ends, so the handles
+will often be gone by then, not only after a kill. B5 treats the re-pick as
+the usual path: before copying, it reads one byte of each shortlisted
+original, and if any fails it asks for the shoot's photos again, up to 100 at
+a time. Asking for the whole shoot is easier than finding 10 particular
+photos in a grid of 187; only the shortlisted ones are read. B5's gate
+covers it.
+
 **Resume.** On launch, an unfinished shoot carries on where it stopped:
 
 | Stopped during | On reopening |
 |---|---|
-| Prepare | "112 of 187 prepared." and why it paused. File handles don't survive a kill, so it asks for the shoot's photos again. After the pick it says how many it matched (by `(name, size)`), how many are already prepared, how many are ready, and any still to prepare that weren't picked; "Continue preparing" then prepares only those (*the owner, 2026-11-30*). |
+| Prepare | "112 of 187 prepared." and why it paused: closed, went off screen, or Android took back access. File handles don't survive a kill or going off screen, so it asks for the shoot's photos again (after a read error on screen, only for those it can no longer read). After the pick it says how many it matched (by `(name, size)`), how many are already prepared, how many are ready, and any still to prepare that weren't picked; "Continue preparing" then prepares only those (*the owner, 2026-11-30*). |
 | Set round | A set with a stored result is never sent again. Sets that were in flight are sent again, which is safe (§10.2). |
 | Final round | The final request is sent again (photo IDs only). |
 | Review, or a finished shoot reopened within the 7 days | Exactly as left: dial, stars, pick changes, and the zip. Nothing is uploaded or ranked again. |
@@ -719,7 +732,7 @@ tab, or the sign-in tab (§9.8), never sends the same sets twice.
 - Android can take back the app's read access to a picked photo. Every read of its `File` then fails with `NotReadableError`, and the decoders fail too, because they get no bytes. Seen in Quick pick on the owner's phone on 2026-11-29, after a failed prepare; a fresh pick of the same photos worked (LEARNINGS 2026-11-29). Trying again with the same `File` objects never helps.
 - Quick pick now tells it apart: when every photo that couldn't be prepared failed with a `NotReadableError`, it says "Android lost access to these photos — pick them again." and the button opens the picker (`lib/unprepared.js:lostAccess`).
 - **Full shoot must handle it in two places:**
-  - *Preparing.* A photo whose reads fail with `NotReadableError` is not "couldn't prepare": the run pauses and asks for a re-pick, matched by `(name, size)`, as resume does after a kill (§9.5). Only those photos are prepared again.
+  - *Preparing.* A photo whose reads fail with `NotReadableError` is not "couldn't prepare": the run stops and asks for a re-pick, matched by `(name, size)`, as resume does after a kill (§9.5). It first reads one byte of each photo still to prepare and keeps those it can still read, so "Continue preparing" can go on with them; only the rest need picking again. Going off screen during preparing counts as lost access for every photo still to prepare (§9.2). Seen on the phone on 2026-12-02 after the notification shade, a screenshot and, once, a second pick (LEARNINGS 2026-12-02).
   - *Copying an original into the shortlist* (§9.5). The copy is made when the photo joins, so a handle can be stale by then: when the dial widens or a photo is starred, maybe days later. A copy that fails with `NotReadableError` gets the same prompt as after a kill: "Re-select your photos to add the originals". An original already copied is a Blob in IndexedDB and can't go stale.
 - The Details log lists each photo once, with each failed stage once (`lib/unprepared.js:prepDetailList`).
 
@@ -1078,18 +1091,20 @@ owner suggested.
 
 ##### B2a: Prepare and group, on the phone only (nothing is sent)
 
-- **Builds:** the Quick pick | Full shoot switch and additive picks (de-duplicated by `(name, size)`; JPEG only, 2–300); prepare (§9.2 step 2: the tags and frame size from the first 128 KB, the 200 MP guard, a fixed 1.5 MP, stripping the canvas output, the Pi's own check on every copy, fingerprints, a thumbnail); `lib/group.js` reproducing the golden fixture; the IndexedDB store (§9.5) with its format version and "This shoot was saved by an older version · Start new"; resume after a kill and a re-pick when Android takes back access (§9.8), both matched by `(name, size)`; the Details log; the 7-day clear; New shoot (on the phone only); the room check, `persist()` and the wake lock. It stops after grouping, at "Found 35 sets", with each set's thumbnails.
+- **Builds:** the Quick pick | Full shoot switch and additive picks (de-duplicated by `(name, size)`; JPEG only, 2–300); prepare (§9.2 step 2: the tags and frame size from the first 128 KB, the 200 MP guard, a fixed 1.5 MP, stripping the canvas output, the Pi's own check on every copy, fingerprints, a thumbnail); `lib/group.js` reproducing the golden fixture; the IndexedDB store (§9.5) with its format version and "This shoot was saved by an older version · Start new"; resume after a kill and a re-pick when Android takes back access or the app goes off screen (§9.2, §9.8), both matched by `(name, size)`; the Details log; the 7-day clear; New shoot (on the phone only); the room check, `persist()` and the wake lock. It stops after grouping, at "Found 35 sets", with each set's thumbnails.
 - **Gate (phone, with Wat Arun's 187 originals):**
   1. Pick all 187. Preparing finishes without a crash, the screen stays on, and Debug shows the time per photo.
   2. "Found 35 sets". Debug's boundary fingerprint reads `dcaf21eb`, the CLI's (§12.5). *Was `5ddbdd0f`, a hash of names, which Android's picker changes (2026-11-30).*
   3. Debug shows "187 of 187 copies pass" the Pi's check, with segments `SOI · DQT×2 · SOF0 · DHT×4 · SOS · EOI`: no APP1 (EXIF), no APP2 (colour profile).
-  4. Kill the app mid-prepare and reopen it: it says how many are prepared. Pick the photos again: it says how many it matched and how many are ready, and "Continue preparing" prepares only the rest. Debug's "Stops" says where the app was when it closed.
+  4. Kill the app mid-prepare and reopen it: it says how many are prepared. Pick the photos again: it says how many it matched and how many are ready, and "Continue preparing" prepares only the rest. Debug's "Stops" says where the app was when it closed. Then, mid-prepare, leave the screen (notification shade, a screenshot, or the screen off): back on screen it goes straight to the re-pick screen, which says why; pick again (up to 100 at a time) and continue to the end. Debug's "Access lost" says how many of each pick could still be read. *Leaving the screen added 2026-12-02.*
   5. Close and reopen: the shoot opens as it was, and the Quick pick screen offers it. New shoot empties the phone's storage (Debug: stored 0 photos).
   6. Debug's "Simulate a shoot saved by an older version", then "This shoot was saved by an older version · Start new". *Changed from "I deploy a build with the format version bumped": the live build is only ever built from `main`.*
-- **Found out here:** the picker's limit at 187 (Q4); prepare time per photo on the phone; IndexedDB room and write speed; `createImageBitmap` resize support; whether `persist()` and the wake lock are granted to the installed app.
+- **Found out here:** the picker's limit at 187 (Q4: 100 a pick, 2026-12-02); prepare time per photo on the phone; IndexedDB room and write speed; `createImageBitmap` resize support; whether `persist()` and the wake lock are granted to the installed app.
 - *Built 2026-11-29; merged and deployed 2026-11-30 (PR #33, the owner's OK).* Before merging, the whole flow ran in headless Chromium on the Pi (`tests/test_full_shoot_e2e.py`): nothing but the app's own files was requested, every stored copy passed `api/shrunk_jpeg.py` with no EXIF and no colour profile, a rotated photo and a 52 MP one came out upright, a killed run prepared only the rest. Wat Arun's 187 originals through the real app gave the CLI's 35 sets exactly (§12.5), at about 0.56 s a photo.
 - *Gate, first try (2026-11-30, the owner's phone, Chrome 158):* items 1–3 passed on the third run: 187 of 187 prepared, 35 sets, 187 of 187 copies pass with `SOI · DQT×2 · SOF0 · DHT×4 · SOS · EOI`, 0.85 s a photo. The fingerprint differed (`25f3d432`) only because it hashed names; all 34 boundaries match the CLI's by reason and gap. Two runs stopped mid-prepare, at a screenshot and when the screen went off, and resume was unusable: a re-pick matched nothing (LEARNINGS 2026-11-30).
-- *Follow-up (2026-11-30, waiting for the owner's OK):* re-picks matched by `(name, size)`; the re-pick screen with its counts and "Continue preparing"; preparing pauses off screen; the wake lock taken again after any drop; every photo decoded straight to 1.5 MP, the frame header found past 128 KB; Debug records stops, pauses and re-picks; the fingerprint from set sizes and capture times. New browser tests: the renderer crashed mid-photo, then re-picks with new dates (one partial, one not in the shoot) and Continue; preparing paused while hidden, and the wake lock taken again. The owner then redoes items 1–6.
+- *Follow-up (merged 2026-11-30, PR #34):* re-picks matched by `(name, size)`; the re-pick screen with its counts and "Continue preparing"; preparing pauses off screen; the wake lock taken again after any drop; every photo decoded straight to 1.5 MP, the frame header found past 128 KB; Debug records stops, pauses and re-picks; the fingerprint from set sizes and capture times. New browser tests: the renderer crashed mid-photo, then re-picks with new dates (one partial, one not in the shoot) and Continue; preparing paused while hidden, and the wake lock taken again.
+- *Gate, second try (2026-12-02, the owner's phone):* resume works: re-picking 100 + 87 matched all 187 (every one with a new date) and finished with 35 sets, fingerprint `dcaf21eb`, 187 of 187 copies pass, `Decoders: resize 187`, 0.97 s a photo. Blocking: Android took back access to the picked photos when the app left the screen during preparing (notification shade, screenshot), and once a run failed at 0 prepared right after New shoot; the picker takes 100 a pick; Debug's "Persistent storage" said "unknown" after a reopen (LEARNINGS 2026-12-02).
+- *Second follow-up (2026-12-02, waiting for the owner's OK):* going off screen during preparing stops the run, and back on screen the re-pick screen asks for the photos again; a read error keeps the photos that can still be read; Debug's "Access lost" counts what each pick could still read; "Up to 100 at a time; add more after."; the preparing screen's text; Chrome's persistent-storage state read on open. New browser tests: going off screen, then a re-pick and Continue; access lost for the first of two picks only; lost access, New shoot, two picks, prepare. The owner then redoes items 1–6.
 
 ##### B2b: The set round (sends photos to the Pi)
 
@@ -1128,11 +1143,12 @@ owner suggested.
 
 #### B5: Output
 
-- **Builds:** originals copied as they join the shortlist, the re-select prompt (also when a copy fails with `NotReadableError`, §9.8), the zip writer, and Share (§9.5, §9.7).
+- **Builds:** originals copied as they join the shortlist, the re-select prompt (also when a copy fails with `NotReadableError`, §9.8), the zip writer, and Share (§9.5, §9.7). The handles are checked before copying and a re-pick is expected to be the usual path (§9.5, impact of 2026-12-02).
 - **Gate (phone):**
   1. Download the top-10 zip and open it in Files: 10 originals named `01_…` to `10_…`, at full resolution, with their EXIF.
   2. Star a photo, kill the app, reopen it: the zip still has every shortlisted original.
-  3. Share opens the share sheet and posts to WhatsApp.
+  3. Leave the app while the final round runs, come back: it asks for the photos again (up to 100 at a time), then the zip has every shortlisted original. *Added 2026-12-02.*
+  4. Share opens the share sheet and posts to WhatsApp.
 - **Found out here:** storage for 20 originals; Chrome's limits on one share (§9.7).
 
 #### B6: Evaluation
@@ -1320,7 +1336,7 @@ assumed so work isn't blocked. Owner review on 2026-10-03 marked each item
 1. **Privacy rule change on the Pi.** The async job model needs per-job state across requests: scores in memory until fetched or expired (30 min idle), and photos on disk from chunk receipt until their group is scored. Is this acceptable as an amendment to SPECS §7.3 ("no caching, nothing persists between requests")? *Assumed: yes, with per-group deletion, TTL reaper, and startup sweep.* **DECIDED (2026-10-03):** Yes. Per-job state is approved as an amendment to SPECS §7.3, with per-group deletion, TTL reaper, and startup sweep as described. **No longer needed (2026-11-26):** with one set per synchronous request (J9, §10; the old note is in A.9) there is no per-job state, so v1's guarantee holds unchanged. **Changed again (2026-11-29):** the Pi now keeps Full shoot's shrunk copies for up to 7 days (§9.4). SPECS §7 and CLAUDE.md privacy rules 1, 3 and 6 are amended for it; Quick pick's guarantee is unchanged.
 2. **DEFAULT ACCEPTED.** **Max photos per shoot.** *Assumed 300.* Is there a real upper bound (e.g. a 600-photo wedding)? **Phase B (2026-11-29):** about 20–300 photos, up to about 40 sets (§9.1).
 3. **DEFAULT ACCEPTED.** **Time budget.** What end-to-end wall-clock time is acceptable for 180 photos? *Assumed ≤ 8 min*, since v1's < 90s target doesn't scale. **Phase B (2026-11-29):** "minutes"; estimated at 4–6 min for Wat Arun (§9.2), measured in B2–B3.
-4. **Picker limits on the target phone.** Does the Android photo picker allow 180 selected at once through `<input type=file multiple>`? Some devices cap a single selection (often around 100). *Assumed: additive selection covers it.* Needs a device test. **Phase B (2026-11-29):** still open; a second pick adds more, and step B2 finds out (§11.2).
+4. **Picker limits on the target phone.** Does the Android photo picker allow 180 selected at once through `<input type=file multiple>`? Some devices cap a single selection (often around 100). *Assumed: additive selection covers it.* Needs a device test. **Phase B (2026-11-29):** still open; a second pick adds more, and step B2 finds out (§11.2). **ANSWERED (2026-12-02):** the owner's phone takes at most 100 a pick; 187 is picked as 100 + 87, and the screens say "Up to 100 at a time; add more after."
 5. **DEFAULT ACCEPTED.** **Profiles in full shoot mode.** Should the user's profile (family/portrait/…) apply, for example blended as `face_sharpness w + (1−w) × profile`? Or is one fixed `SHOOT_WEIGHTS` set enough? *Assumed: fixed SHOOT_WEIGHTS for A–B.* **DECIDED (2026-11-29):** no profiles in shoot mode (§9.11).
 6. **DEFAULT ACCEPTED.** **Forced score spread in the Gemini prompt.** Keep or drop it for within-set scoring? *Decided by the §12.3 ablation.* **DECIDED (2026-11-26):** off in shoot mode. See §6.2.
 7. **DEFAULT ACCEPTED.** **IndexedDB retention.** Is 24h auto-purge the right TTL? Should a session be cleared automatically after the user exports the shortlist? **DECIDED (2026-11-29):** one shoot at a time, kept 7 days (the same as the Pi) or until "New shoot", not cleared on export (§9.5).

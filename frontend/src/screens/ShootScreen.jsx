@@ -2,14 +2,16 @@
 // shoot, prepare every photo on the phone, and group it into sets. Nothing is
 // sent anywhere yet: scoring comes in B2b.
 //
-//   pick       choose 2–300 JPEGs, in as many picks as needed (de-duplicated)
+//   pick       choose 2–300 JPEGs, in as many picks as needed (de-duplicated;
+//              Android's picker takes 100 at a time)
 //   space      not enough room on the phone for this shoot
 //   preparing  one photo at a time, each stored before the next (resumable);
-//              it pauses whenever the app isn't on screen
-//   repick     the app was closed mid-prepare, Android took back access, or
-//              some photos weren't picked again: says how many are prepared;
-//              after a new pick, how many it matched, then "Continue
-//              preparing" prepares only the ones still to do
+//              if the app goes off screen it stops after the photo it is on,
+//              since Android may take back access to the picked photos
+//   repick     the app went off screen or was closed mid-prepare, Android
+//              took back access, or some photos weren't picked again: says
+//              how many are prepared; after a new pick, how many it matched,
+//              then "Continue preparing" prepares only the ones still to do
 //   grouped    "Found 35 sets": the sets, what was left out, Details, Debug
 //   version    a shoot saved by another version: never read, only deleted
 //
@@ -21,19 +23,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SHOOT } from "../config.js";
 import { groupPhotos } from "../lib/group.js";
 import {
-  addPicks, counts, features, fileKey, isExpired, matchRepick, newShoot, plainError, reasonLabel,
+  accessRecord, addPicks, counts, features, fileKey, isExpired, matchRepick, newShoot, plainError, reasonLabel,
   resumeState, setsFromGrouping, storageNeed, timingStats, versionMessage, versionProblem,
 } from "../lib/shoot.js";
 import { lastSeen, noteSeen, stopRecord } from "../lib/lastSeen.js";
 import { clearShoot, loadPhotos, loadShoot, savePrepared, saveShoot } from "../lib/shootStore.js";
-import { preparePhoto, SHOOT_STAGES } from "../lib/shootPrepare.js";
+import { preparePhoto, readableFiles, SHOOT_STAGES } from "../lib/shootPrepare.js";
 import { holdWakeLock } from "../lib/wakeLock.js";
-import { formatBytes, requestPersistence, storageEstimate } from "../lib/storageInfo.js";
+import { formatBytes, isPersisted, requestPersistence, storageEstimate } from "../lib/storageInfo.js";
 import { browserSummary, LOST_ACCESS_MESSAGE } from "../lib/unprepared.js";
 import ShootDetails from "../components/ShootDetails.jsx";
 import ShootDebug from "../components/ShootDebug.jsx";
 
 const JPEG_ACCEPT = "image/jpeg,.jpg,.jpeg";
+
+// Android's photo picker takes at most 100 photos in one pick (the owner,
+// 2026-12-02): a bigger shoot is picked in parts.
+const pickLimit = `Up to ${SHOOT.PICK_MAX} at a time; add more after.`;
 
 const LEFT_OUT = {
   too_large: "Too large to prepare on this phone",
@@ -76,25 +82,40 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
   const [notice, setNotice] = useState(null);
   const [problem, setProblem] = useState(null);
   const [progress, setProgress] = useState(null); // {done, total}
-  const [lostAccess, setLostAccess] = useState(false);
+  // Why the last run stopped for a re-pick: "left" (it went off screen) or
+  // "read" (a photo couldn't be read on screen), else null.
+  const [lostAccess, setLostAccess] = useState(null);
   const [wakeLock, setWakeLock] = useState(null);
-  const [persisted, setPersisted] = useState(null);
+  const [persisted, setPersisted] = useState(undefined); // undefined: not read yet; null: unsupported
   const [records, setRecords] = useState(null); // Map upload_name -> {url, ms, ...}
   const [repicked, setRepicked] = useState(null); // the last re-pick's matchRepick() counts
   const handles = useRef(new Map()); // upload_name -> File, in memory only
+  const pickOf = useRef(new Map()); // upload_name -> {pick, at}: which pick gave its File (Debug only)
+  const pickCount = useRef(0);
   const run = useRef({ cancelled: false, running: false });
   const pickRef = useRef(null);
   const addRef = useRef(null);
   const repickRef = useRef(null);
 
   // Never reload over picked photos or a run (App.jsx, lib/freshness.js),
-  // nor over photos picked again and not yet prepared.
+  // nor over photos picked again, or still readable, and not yet prepared.
   useEffect(() => {
-    const busy = phase === "preparing" || (phase === "pick" && picks.length > 0) || (phase === "repick" && repicked);
+    const busy = phase === "preparing" || (phase === "pick" && picks.length > 0)
+      || (phase === "repick" && (repicked || lostAccess === "read"));
     onBusyChange?.(busy ? 1 : 0);
-  }, [phase, picks.length, repicked, onBusyChange]);
+  }, [phase, picks.length, repicked, lostAccess, onBusyChange]);
 
   useEffect(() => () => onBusyChange?.(0), [onBusyChange]);
+
+  // Chrome keeps a persistent-storage grant: read it, so Debug says what it
+  // is after a reopen too (it said "unknown": LEARNINGS 2026-12-02).
+  useEffect(() => {
+    let alive = true;
+    isPersisted().then((v) => alive && setPersisted((cur) => (cur === undefined ? v : cur)));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Open whatever is stored.
   useEffect(() => {
@@ -162,9 +183,15 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
     if (!append) handles.current.clear();
     const { files, duplicates, notJpeg } = addPicks(append ? picks : [], picked);
     const byKey = new Map(picked.map((f) => [fileKey(f), f]));
+    const pick = { pick: ++pickCount.current, at: Date.now() };
     for (const entry of files) {
+      // A photo picked again takes its newest File: the older one may be
+      // one Android no longer lets the app read (LEARNINGS 2026-12-02).
       const file = byKey.get(fileKey(entry));
-      if (file && !handles.current.has(entry.upload_name)) handles.current.set(entry.upload_name, file);
+      if (file) {
+        handles.current.set(entry.upload_name, file);
+        pickOf.current.set(entry.upload_name, pick);
+      }
     }
     setPicks(files);
     const parts = [];
@@ -187,9 +214,19 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
     run.current = { cancelled: false, running: true };
     let s = initial;
     let noted = false;
+    let offScreen = false; // went off screen during this run
+    let focusLost = false; // the window lost focus during this run (Debug only)
     noteSeen("visible");
-    const onVisibility = () => noteSeen(document.visibilityState === "visible" ? "visible" : "hidden");
+    const onVisibility = () => {
+      const visible = document.visibilityState === "visible";
+      noteSeen(visible ? "visible" : "hidden");
+      if (!visible) offScreen = true;
+    };
+    const onBlur = () => {
+      focusLost = true;
+    };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
     const lock = holdWakeLock((state, error) => {
       setWakeLock(state);
       if (state === "refused" && !noted) {
@@ -197,31 +234,52 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
         s = { ...s, notes: [...s.notes, { stage: SHOOT_STAGES.wakeLock, error: plainError(error) }] };
       }
     });
+    // Stop for a re-pick (V2-PLAN §9.2, §9.8). Once the app is on screen
+    // again, note how many of the photos still to prepare can still be read,
+    // by pick (Debug), then show the re-pick screen. After going off screen
+    // every one of them is picked again (the owner, 2026-12-02); after a
+    // read error on screen, those still readable are kept.
+    const stopForRepick = async (cause) => {
+      setShoot(s);
+      await untilVisible();
+      if (run.current.cancelled) return;
+      setProgress((p) => (p ? { ...p, checking: true } : p));
+      const toCheck = s.files.filter((f) => f.status === "pending" && handles.current.has(f.upload_name));
+      const ok = await readableFiles(toCheck.map((f) => handles.current.get(f.upload_name)));
+      if (run.current.cancelled) return;
+      const record = accessRecord({
+        prepared: counts(s).prepared, cause, focusLost, now: Date.now(),
+        probes: toCheck.map((f, i) => ({ ...(pickOf.current.get(f.upload_name) ?? { pick: 0, at: 0 }), readable: ok[i] }))
+          .map(({ pick, at, readable }) => ({ pick, pickedAt: at, readable })),
+      });
+      s = { ...s, stats: { ...s.stats, access_lost: [...(s.stats.access_lost ?? []), record] } };
+      saveShoot(s).catch(() => {});
+      if (cause === "left") handles.current.clear();
+      else toCheck.forEach((f, i) => !ok[i] && handles.current.delete(f.upload_name));
+      setShoot(s);
+      setRepicked(null);
+      setLostAccess(cause);
+      setPhase("repick");
+    };
     try {
       const total = s.files.filter((f) => f.status !== "not_jpeg").length;
       let done = s.files.filter((f) => f.status !== "pending" && f.status !== "not_jpeg").length;
       setProgress({ done, total });
       for (const entry of s.files.filter((f) => f.status === "pending")) {
         if (run.current.cancelled) return;
+        if (offScreen || document.visibilityState !== "visible") {
+          // Off screen (screen off, another app, a screenshot's editor):
+          // Android may take back access to every picked photo then
+          // (LEARNINGS 2026-12-02), so stop after the photo already done.
+          await stopForRepick("left");
+          return;
+        }
         const file = handles.current.get(entry.upload_name);
         if (!file) continue; // not picked again: asked for below
-        if (document.visibilityState !== "visible") {
-          // Off screen (screen off, another app, a screenshot's editor): wait.
-          // A page decoding photos in the background is the first thing
-          // Android closes when it needs memory (LEARNINGS 2026-11-30).
-          s = { ...s, stats: { ...s.stats, paused: (s.stats.paused ?? 0) + 1 } };
-          await untilVisible();
-          if (run.current.cancelled) return;
-        }
         const result = await preparePhoto(file, entry.upload_name);
         if (run.current.cancelled) return;
         if (result.status === "lost") {
-          // Android took back access, most likely to the whole pick.
-          handles.current.clear();
-          setShoot(s);
-          setRepicked(null);
-          setLostAccess(true);
-          setPhase("repick");
+          await stopForRepick(offScreen ? "left" : "read");
           return;
         }
         s = applyResult(s, entry, file, result);
@@ -245,7 +303,7 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
       }
       if (s.files.some((f) => f.status === "pending")) {
         setShoot(s);
-        setLostAccess(false);
+        setLostAccess(null);
         setPhase("repick");
         return;
       }
@@ -262,6 +320,7 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
       setPhase("repick");
     } finally {
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
       noteSeen("ended");
       lock.stop();
       run.current.running = false;
@@ -304,7 +363,11 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
     const picked = Array.from(list ?? []);
     if (!picked.length || !shoot) return;
     const m = matchRepick(shoot, picked);
-    m.handles.forEach((file, name) => handles.current.set(name, file));
+    const pick = { pick: ++pickCount.current, at: Date.now() };
+    m.handles.forEach((file, name) => {
+      handles.current.set(name, file);
+      pickOf.current.set(name, pick);
+    });
     const repick = { picked: m.picked, matched: m.matched, new_dates: m.newDates, other: m.other };
     const s = { ...shoot, stats: { ...shoot.stats, repicks: [...(shoot.stats.repicks ?? []), repick] } };
     setShoot(s);
@@ -316,9 +379,10 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
 
   const continuePreparing = () => {
     setRepicked(null);
-    setLostAccess(false);
+    setLostAccess(null);
     setNotice(null);
     setPhase("preparing");
+    requestPersistence().then(setPersisted);
     prepareAll(shoot);
   };
 
@@ -327,6 +391,7 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
     run.current.cancelled = true;
     await clearShoot().catch(() => {});
     handles.current.clear();
+    pickOf.current.clear();
     setShoot(null);
     setRecords(null);
     setRepicked(null);
@@ -334,7 +399,7 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
     setProgress(null);
     setNotice(null);
     setProblem(null);
-    setLostAccess(false);
+    setLostAccess(null);
     setPhase("pick");
   };
 
@@ -393,10 +458,12 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
           {progress ? `${progress.done} of ${progress.total}` : "Starting…"}
         </div>
         <div className="shoot-bar" aria-hidden="true"><div style={{ width: `${Math.round(pct * 100)}%` }} /></div>
-        {timeLeft(shoot, progress) && <div className="shoot-status">{timeLeft(shoot, progress)}</div>}
+        {progress?.checking
+          ? <div className="shoot-status">Checking which photos can still be read…</div>
+          : timeLeft(shoot, progress) && <div className="shoot-status">{timeLeft(shoot, progress)}</div>}
         <div className="hero-sub">
-          Keep PhotoRank open and on screen until it's done. If you leave it, it pauses and carries on when
-          you're back. Nothing is uploaded yet.
+          Stay on this screen; if you leave, you'll need to pick the photos again to continue. Nothing is
+          uploaded yet.
         </div>
         {(wakeLock === "refused" || wakeLock === "unsupported") && (
           <div className="shoot-notice">This phone won't keep the screen on for PhotoRank: tap the screen now and then.</div>
@@ -410,17 +477,25 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
     const r = resumeState(shoot, (name) => handles.current.has(name));
     const toDo = r.ready + r.missing;
     const kept = r.prepared ? ` The ${plural(r.prepared, "prepared photo")} ${r.prepared === 1 ? "is" : "are"} kept.` : "";
-    const why = lostAccess ? `${LOST_ACCESS_MESSAGE}${kept}`
-      : r.ready > 0 ? `Preparing stopped.${kept}` // an error, which `problem` names
-        : handles.current.size && r.missing > 0
-          ? `${plural(r.missing, "photo")} still to prepare ${r.missing === 1 ? "wasn't" : "weren't"} picked again. Pick ${r.missing === 1 ? "it" : "them"} to finish.`
-          : `PhotoRank stopped before it finished.${kept} Pick the shoot's photos again to prepare ${r.prepared ? `the other ${toDo}` : `all ${toDo}`}.`;
+    const rest = r.prepared ? `the other ${toDo}` : `all ${toDo}`;
+    // Every case ends in a way on: pick again, or continue (no dead ends).
+    const why = lostAccess === "left"
+      ? `PhotoRank went off screen while preparing, so the photos need picking again.${kept} Pick the shoot's photos again to prepare ${rest}.`
+      : lostAccess === "read" && r.ready > 0
+        ? `Android took back access to ${r.missing} of the photos still to prepare. Continue with the ${r.ready} it can still read, then pick the others again.${kept}`
+        : lostAccess === "read" ? `${LOST_ACCESS_MESSAGE}${kept}`
+          : r.ready > 0 ? `Preparing stopped.${kept}` // an error, which `problem` names
+            : handles.current.size && r.missing > 0
+              ? `Pick the shoot's photos again to prepare the other ${r.missing}. Those already prepared are skipped.`
+              : `PhotoRank stopped before it finished.${kept} Pick the shoot's photos again to prepare ${rest}.`;
     const pickAgain = () => repickRef.current?.click();
     body = (
       <div className="shoot-panel">
         {modeSwitch}
         <div className="eyebrow">Preparing paused</div>
-        <div className="display shoot-title">{lostAccess && !repicked ? "Couldn't read these photos." : `${r.prepared} of ${r.jpegs} prepared.`}</div>
+        <div className="display shoot-title">
+          {lostAccess === "read" && !repicked && r.ready === 0 ? "Couldn't read these photos." : `${r.prepared} of ${r.jpegs} prepared.`}
+        </div>
         {!repicked && <div className="hero-sub">{why}</div>}
         {repicked && (
           <div className="shoot-repick" role="status">
@@ -451,6 +526,7 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
         ) : (
           <button type="button" className="upload-cta" onClick={pickAgain}>Select photos</button>
         )}
+        <div className="footnote">{pickLimit}</div>
         {filePicker(repickRef, onRepicked)}
         <button type="button" className="shoot-link" onClick={newShootNow}>New shoot</button>
         {details}
@@ -527,13 +603,14 @@ export default function ShootScreen({ modeSwitch, onBusyChange }) {
           {picks.length === 0 ? (
             <>
               <div className="drop-title">Choose the shoot's photos</div>
-              <div className="drop-hint">JPEG · 2–{SHOOT.MAX_PHOTOS} photos · several picks are fine</div>
+              <div className="drop-hint">JPEG · 2–{SHOOT.MAX_PHOTOS} photos</div>
+              <div className="drop-hint">{pickLimit}</div>
               <span className="drop-cta">Choose photos</span>
             </>
           ) : (
             <>
               <div className="selected-count">{jpegs} photo{jpegs === 1 ? "" : "s"} picked</div>
-              <div className="drop-hint">Tap to add more photos</div>
+              <div className="drop-hint">Tap to add more · up to {SHOOT.PICK_MAX} at a time</div>
             </>
           )}
         </button>

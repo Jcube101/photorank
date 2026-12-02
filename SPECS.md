@@ -867,11 +867,16 @@ The full design is `docs/V2-PLAN.md` §9; this is the contract the phone keeps.
 - **Pick:** 2–300 JPEGs (JPEG by type, or by `.jpg`/`.jpeg` when the picker
   gives no type), in as many picks as needed. A repeat, by `(name, size)`
   (`lib/shoot.js:fileKey`; not `lastModified`, which Android's picker can
-  change from pick to pick), is skipped; a non-JPEG is listed as left out.
-  Upload names come from `lib/uploadNames.js` and never change once given.
+  change from pick to pick), is skipped, but its newest `File` is kept; a
+  non-JPEG is listed as left out. Upload names come from `lib/uploadNames.js`
+  and never change once given. Android's picker takes at most 100 a pick
+  (`SHOOT.PICK_MAX`): the pick and re-pick screens say "Up to 100 at a time;
+  add more after."
 - **Room:** before preparing, `navigator.storage.estimate()` must show
   300 KB a photo plus 20 times the largest original free; then
-  `navigator.storage.persist()` is asked for (a refusal goes to Details).
+  `navigator.storage.persist()` is asked for (a refusal goes to Details), and
+  again on "Continue preparing". Debug shows Chrome's own state,
+  `navigator.storage.persisted()`, read when the screen opens.
 - **Prepare** (`lib/shootPrepare.js`), one photo at a time, each stored before
   the next: the first 128 KB gives `DateTimeOriginal`, `SubSecTimeOriginal`,
   `Orientation` and the SOF frame size, nothing else (an SOF past 128 KB is
@@ -879,22 +884,32 @@ The full design is `docs/V2-PLAN.md` §9; this is the contract the phone keeps.
   never decoded ("Too large to prepare on this phone"); any other known frame
   decodes straight to its 1.5 MP size (`createImageBitmap` resize, upright),
   and only if that fails, up to 50 MP, a full decode, then an `<img>`; no
-  frame size, a full decode. No photo is started while the page is hidden;
-  the wake lock is taken again after any drop. The canvas is
+  frame size, a full decode. If the page goes hidden during a run, the run
+  stops after the photo in progress and, once the page is visible again,
+  shows the re-pick screen with every photo still to prepare to pick again;
+  the preparing screen says "Stay on this screen; if you leave, you'll need
+  to pick the photos again to continue." The wake lock is taken again after
+  any drop. The canvas is
   `round(w·s) × round(h·s)` with `s = √(1,500,000 / (w·h))`, smoothing
   "high", JPEG quality 0.85, then `stripJpegMetadata()`, then the Pi's own
   allowlist (`lib/shrunkCheck.js`, identical reasons to `api/shrunk_jpeg.py`).
   A copy that fails is never stored. A `NotReadableError` means Android took
-  back access: the run pauses for a re-pick.
-- **Re-pick** (after a kill, lost access, or photos not picked again): the
-  screen shows how many are prepared; a pick is matched by `(name, size)` and
+  back access: the run stops, reads one byte of each photo still to prepare
+  (`lib/shootPrepare.js:readableFiles`, 8 at a time, 3 s each), keeps the
+  ones it can still read and asks for the rest.
+- **Re-pick** (after a kill, going off screen, lost access, or photos not
+  picked again): the screen shows how many are prepared and why it stopped;
+  a pick is matched by `(name, size)` and
   the screen says how many it matched, how many are ready and how many still
   to prepare weren't picked; nothing starts until "Continue preparing".
   The shoot's `stats` keep, for the Debug section only, each re-pick's counts
   (`repicks`: picked, matched, how many came back with a new date, not in the
   shoot), each stop (`stops`: photos prepared, on screen or in the
-  background, whether Chrome discarded the page) and how often a run paused
-  off screen (`paused`). Where the page last was during a run is one word and
+  background, whether Chrome discarded the page) and each loss of access
+  (`access_lost`: photos prepared, `left` or `read`, whether the window lost
+  focus first, and for each pick how long ago it was made and how many of
+  its photos still to prepare could be read; no names). Shoots saved by
+  PR #34 also hold `paused`, which nothing reads. Where the page last was during a run is one word and
   a time in `localStorage` (`photorank_shoot_seen`, `lib/lastSeen.js`),
   nothing about any photo.
 - **Stored** (IndexedDB `photorank-shoot` v1): `shoot`/"current" (the record,

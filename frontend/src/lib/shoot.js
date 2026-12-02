@@ -16,7 +16,9 @@
 //   grouping          lib/group.js groupPhotos() without its per-pair records, or null
 //   stats             prepare timings and decoders, for the Debug section; also
 //                     repicks [{picked, matched, new_dates, other}], stops
-//                     [{prepared, last_seen, discarded}] and paused (a count)
+//                     [{prepared, last_seen, discarded}] and access_lost
+//                     [{prepared, cause, focus_lost, picks: [{age_s, readable, of}]}]
+//                     (PR #34's shoots also carry paused, a count; nothing reads it)
 // Each prepared photo's shrunk copy, thumbnail and fingerprints are a record
 // in the "photos" store, keyed by upload_name.
 
@@ -92,7 +94,7 @@ export function newShoot(files, now, id = newShootId()) {
     grouping: null,
     stats: {
       prepare_ms: [], decoders: {}, segments: {}, checked: 0, passed: 0, largest_original: 0,
-      repicks: [], stops: [], paused: 0,
+      repicks: [], stops: [], access_lost: [],
     },
   };
 }
@@ -168,6 +170,41 @@ export function resumeState(shoot, hasFile) {
   const ready = pending.filter((f) => hasFile(f.upload_name)).length;
   const c = counts(shoot);
   return { jpegs: c.jpegs, prepared: c.prepared, ready, missing: pending.length - ready };
+}
+
+/**
+ * What Debug keeps when a run stops for a re-pick (V2-PLAN §9.8): why, and
+ * how many of the photos still to prepare could still be read, by pick.
+ * @param {object} a
+ * @param {number} a.prepared  photos prepared when it stopped
+ * @param {"left"|"read"} a.cause  "left": the app went off screen while
+ *   preparing; "read": a photo couldn't be read while it was on screen
+ * @param {boolean} a.focusLost  the window lost focus during the run (a
+ *   notification shade or a screenshot may take focus without hiding the page)
+ * @param {Array<{pick: number, pickedAt: number, readable: boolean}>} a.probes
+ *   one per photo still to prepare that had a file
+ * @param {number} a.now
+ * @returns {{prepared, cause, focus_lost, picks: Array<{age_s, readable, of}>}}
+ *   picks oldest first; no names, no file details.
+ */
+export function accessRecord({ prepared, cause, focusLost, probes, now }) {
+  const byPick = new Map();
+  for (const p of probes) {
+    const g = byPick.get(p.pick) ?? { pick: p.pick, age_s: Math.max(0, Math.round((now - p.pickedAt) / 1000)), readable: 0, of: 0 };
+    g.of += 1;
+    if (p.readable) g.readable += 1;
+    byPick.set(p.pick, g);
+  }
+  const picks = [...byPick.values()].sort((a, b) => a.pick - b.pick).map(({ age_s, readable, of }) => ({ age_s, readable, of }));
+  return { prepared, cause, focus_lost: Boolean(focusLost), picks };
+}
+
+/** One accessRecord() as Debug's text: "after 0 prepared, on screen; readable: 0 of 100 picked 45 s before, ..." */
+export function accessSummary(r) {
+  const ago = (s) => (s >= 120 ? `${Math.round(s / 60)} min` : `${s} s`);
+  const where = r.cause === "left" ? "off screen" : `on screen${r.focus_lost ? " (focus lost first)" : ""}`;
+  const picks = r.picks.length ? r.picks.map((p) => `${p.readable} of ${p.of} picked ${ago(p.age_s)} before`).join(", ") : "none to check";
+  return `after ${r.prepared} prepared, ${where}; ${r.cause === "left" ? "on return, " : ""}readable: ${picks}`;
 }
 
 /** The room a shoot needs on the phone, in bytes (V2-PLAN §9.5). */
