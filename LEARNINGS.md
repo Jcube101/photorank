@@ -365,4 +365,10 @@ A threshold tuned on one camera, scene or resolution misfires on the next.
 
 ---
 
+**Discovery:** PR #36 (each pick prepared at once) made things worse on the owner's phone. After a pick of 100, every photo still to prepare became unreadable about 14 s after the pick, on screen, twice: "after 16 prepared, on screen; readable: 0 of 84 picked 14 s before", then, after a re-pick and Continue, "after 30 prepared … 0 of 70 picked 14 s before". Under PR #35 the same photos prepared fully. The two handle the picked files identically (same input, same `accept`, value cleared after the pick, the same `File` objects kept); only the timing differs: #36 reads about 1 s after the picker closes, #35 waited for a tap on Prepare. Timing alone doesn't explain it: the second failed run went through #35's own resume path, and under #35 a run of 84 read straight after its pick and could still read all of them after going home. Chrome opens Android's Photo Picker because `accept` lists only image types, and its files are stand-ins: renamed (`1000312108.jpg`), at most 100 a pick, with dates that can change between picks. The failed run's re-pick gave all 100 a new date; the run of 84 that kept access gave none. Other projects found Photo Picker files that Chrome couldn't read and moved to the Files chooser by adding one non-image type to `accept`. None of this is proven: headless Chromium has no Android picker.
+**Impact:** The app is unchanged for now (the owner: don't revert #36; the test decides). A pick test page, `/picktest.html` (PR #37, from Debug), runs on the phone. It compares the Photo Picker with the Files chooser, preparing at once with waiting a minute; it records how many photos one Files pick takes and their names, and how long copying the originals into the app's private storage (OPFS) takes. Its results choose the next design (V2-PLAN §11.2, fourth try).
+**Date:** 2026-12-03
+
+---
+
 *Add new entries above this line as discoveries are made.*

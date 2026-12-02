@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -13,5 +14,14 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    // Two pages: the app, and the pick test (picktest.html, reached from Full
+    // shoot's Debug; remove it once the pick design is settled). The app's
+    // entry stays "index", which lib/freshness.js looks for.
+    rollupOptions: {
+      input: {
+        index: fileURLToPath(new URL("./index.html", import.meta.url)),
+        picktest: fileURLToPath(new URL("./picktest.html", import.meta.url)),
+      },
+    },
   },
 });

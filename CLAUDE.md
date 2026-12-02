@@ -84,9 +84,12 @@ it did. Never show only a final number.
   screen mid-prepare, and that its picker takes 100 a pick; the second
   follow-up, PR #35, stopped the run off screen for a re-pick; the third try
   found that a second pick can take back the first, and that access often
-  survives going home, so a third follow-up prepares each pick before the
-  next and carries on when the photos can still be read, waiting for the
-  owner's OK; LEARNINGS 2026-12-02, 2026-12-03): Full shoot on the phone prepares and
+  survives going home, so the third follow-up, PR #36, prepares each pick
+  before the next and carries on when the photos can still be read; on the
+  phone it then lost access to every photo of a 100 pick about 14 s after
+  the pick, twice, so a pick test page (`/picktest.html`, PR #37) compares
+  Android's Photo Picker with its Files chooser before the next design;
+  LEARNINGS 2026-12-02, 2026-12-03): Full shoot on the phone prepares and
   groups a shoot with nothing sent (`screens/ShootScreen.jsx`; `lib/group.js`
   and `lib/fingerprint.js` port `core/group.py`; `lib/shrunkCheck.js` runs the
   Pi's allowlist on every copy; IndexedDB via `lib/shootStore.js`). On Wat
@@ -239,7 +242,8 @@ photorank/
 ├── deploy/                 ← systemd units: photorank.service, photorank-sweep.{service,timer}; README.md
 └── frontend/               ← Phase 3 — React + Vite mobile PWA (built)
     ├── index.html          ← entry: viewport, fonts, manifest, theme-color
-    ├── vite.config.js
+    ├── picktest.html       ← second entry: the pick test page (from Full shoot's Debug; remove once the pick design is settled)
+    ├── vite.config.js      ← builds both pages
     ├── package.json
     ├── public/
     │   ├── manifest.webmanifest  ← name, icons, theme_color #f6f4ef
@@ -271,6 +275,7 @@ photorank/
     │   ├── lib/shootStore.js     ← Full shoot: IndexedDB "photorank-shoot" (shoot, photos, originals, meta)
     │   ├── lib/lastSeen.js       ← Full shoot: one word in localStorage, was a run on screen when it stopped? (Debug "Stops")
     │   ├── lib/shoot.js          ← Full shoot: the shoot record as plain data (picks, resume, versions, sets)
+    │   ├── picktest/             ← the pick test: main.js (Photo Picker vs Files; prepare, wait or copy to OPFS), report.js (its text)
     │   ├── screens/              ← UploadScreen, LoadingScreen, ResultsScreen, ShootScreen (Full shoot)
     │   └── components/           ← HeroCard, RankCard, LeftOutCard, Photo, PhotoViewer, AxisBar, MessageScreen, ModeSwitch, ShootDetails, ShootDebug
     └── _design/                  ← archived Claude Design reference (NOT production)
@@ -611,7 +616,15 @@ near-black `--ink`, olive `--accent`).
   screen) and New shoot deletes it. Never reload while preparing, with
   photos picked, or with photos picked again (`onBusyChange`). A collapsible **Debug** section stays until
   B6: the gates read the boundary fingerprint, the allowlist result and the
-  timings there.
+  timings there. Debug also links to the **pick test** (`picktest.html`,
+  `src/picktest/`; V2-PLAN §11.2, B2a's fourth try): it picks with Android's
+  Photo Picker (the app's own `accept`) or the Files chooser (one non-image
+  type added), then prepares with the app's own code, or waits 60 s first,
+  or copies the originals into OPFS and deletes them; it reports when reads
+  fail, a re-pick's new dates, and names only as a pattern and the first
+  three. Nothing is sent (its CSP has `connect-src 'none'`), and copies a
+  cut-off test left are deleted when it opens. Remove it once the pick
+  design is settled.
 - **Deploy (the Pi):** this checkout is the live service and `frontend/dist` is
   served straight from disk, so rebuilding `dist` deploys the frontend at once.
   Build into another `--outDir` to test a branch; rebuild `dist` only from `main`.

@@ -1,0 +1,37 @@
+/* The pick test page (picktest.html): plain, large targets, the app's colours. */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #f6f4ef;
+  color: #1a1a17;
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.pt { max-width: 560px; margin: 0 auto; padding: 16px 16px 48px; }
+.pt-back { color: #5b6236; text-decoration: none; font-size: 15px; }
+h1 { font-size: 26px; margin: 12px 0 4px; }
+h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+.pt-sub { margin: 0 0 16px; color: #55554d; font-size: 15px; }
+.pt-modes { border: 0; margin: 0 0 16px; padding: 0; }
+.pt-modes legend { font-size: 15px; font-weight: 600; margin-bottom: 8px; padding: 0; }
+.pt-modes label {
+  display: flex; gap: 10px; align-items: center;
+  padding: 12px; margin-bottom: 6px;
+  background: #fff; border: 1px solid #ddd9cf; border-radius: 10px;
+}
+.pt-modes small { color: #77776c; }
+.pt-pick { display: grid; gap: 8px; margin-bottom: 16px; }
+button {
+  font: inherit; padding: 14px; border-radius: 10px;
+  border: 1px solid #1a1a17; background: #1a1a17; color: #f6f4ef;
+}
+button:disabled { opacity: 0.4; }
+.pt-small, #stop, #repick, #copy { background: #fff; color: #1a1a17; }
+.pt-now { display: grid; gap: 8px; margin-bottom: 16px; }
+#now { margin: 0; padding: 12px; background: #ebe8df; border-radius: 10px; font-weight: 600; }
+.pt-results pre {
+  white-space: pre-wrap; word-break: break-word;
+  font: 12px/1.5 ui-monospace, "SFMono-Regular", Menlo, monospace;
+  background: #fff; border: 1px solid #ddd9cf; border-radius: 10px;
+  padding: 12px; margin: 0 0 8px; min-height: 4em;
+}
+#copy { width: 100%; }
