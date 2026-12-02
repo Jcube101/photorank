@@ -1,8 +1,8 @@
 // Full shoot's collapsible "Debug" section, kept until step B6 (the owner,
 // 2026-11-29). What the gates need to read off the phone: prepare times,
 // which decoder ran, whether every copy passes the Pi's check and its JPEG
-// segments, storage, the wake lock, re-picks, how earlier runs stopped and
-// how many photos Android still let it read when a run lost access,
+// segments, storage, the wake lock, picks and re-picks, how earlier runs
+// stopped, how many photos Android still let it read at each access check,
 // and the sets' boundaries with a short fingerprint to compare with the
 // CLI's (V2-PLAN §12.5). It names photos but never shows a pixel, and
 // nothing here is sent.
@@ -93,12 +93,14 @@ export function debugLines({ shoot, records, wakeLock, persisted, estimate, stor
   }
   const decoders = Object.entries(shoot.stats.decoders);
   if (decoders.length) rows.push(["Decoders", decoders.map(([d, n]) => `${d} ${n}`).join(", ")]);
-  if (shoot.stats.access_lost?.length) rows.push(["Access lost", shoot.stats.access_lost.map(accessSummary).join("; ")]);
+  if (shoot.stats.picks?.length) rows.push(["Picks", shoot.stats.picks.join(" + ")]);
+  // One per check: back on screen, or after a read failed (LEARNINGS 2026-12-03).
+  if (shoot.stats.access_lost?.length) rows.push(["Access checks", shoot.stats.access_lost.map(accessSummary).join("; ")]);
   if (shoot.stats.stops?.length) {
     rows.push(["Stops", shoot.stats.stops.map((x) => `after ${x.prepared} prepared, ${x.last_seen}${x.discarded ? ", Chrome discarded the page" : ""}`).join("; ")]);
   }
   if (shoot.stats.repicks?.length) {
-    rows.push(["Re-picks", shoot.stats.repicks.map((x) => `${x.picked} picked, ${x.matched} in this shoot (${x.new_dates} with a new date), ${x.other} not`).join("; ")]);
+    rows.push(["Re-picks", shoot.stats.repicks.map((x) => `${x.picked} picked, ${x.matched} in this shoot (${x.new_dates} with a new date), ${x.other} not${x.added ? `, ${x.added} added` : ""}`).join("; ")]);
   }
   if (shoot.stats.checked) {
     rows.push(["The Pi's check", `${shoot.stats.passed} of ${shoot.stats.checked} copies pass`]);

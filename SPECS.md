@@ -865,17 +865,21 @@ to 7 days (CLAUDE.md privacy rule 6).
 The full design is `docs/V2-PLAN.md` §9; this is the contract the phone keeps.
 
 - **Pick:** 2–300 JPEGs (JPEG by type, or by `.jpg`/`.jpeg` when the picker
-  gives no type), in as many picks as needed. A repeat, by `(name, size)`
+  gives no type), in as many picks as needed, **each prepared before the
+  picker opens again**: preparing starts on the first pick (at least 2
+  JPEGs), and the sets screen offers "Add more photos" for the next, which is
+  prepared at once and regroups the shoot. Photos still to prepare are never
+  held across a visit to the picker (a second pick can make Android take
+  back the first; LEARNINGS 2026-12-03). A repeat, by `(name, size)`
   (`lib/shoot.js:fileKey`; not `lastModified`, which Android's picker can
-  change from pick to pick), is skipped, but its newest `File` is kept; a
-  non-JPEG is listed as left out. Upload names come from `lib/uploadNames.js`
-  and never change once given. Android's picker takes at most 100 a pick
-  (`SHOOT.PICK_MAX`): the pick and re-pick screens say "Up to 100 at a time;
-  add more after."
-- **Room:** before preparing, `navigator.storage.estimate()` must show
-  300 KB a photo plus 20 times the largest original free; then
+  change from pick to pick), is skipped; a non-JPEG is listed as left out.
+  Upload names come from `lib/uploadNames.js` and never change once given.
+  Android's picker takes at most 100 a pick (`SHOOT.PICK_MAX`): the pick and
+  re-pick screens say "Up to 100 at a time; add more after."
+- **Room:** before preparing a pick, `navigator.storage.estimate()` must show
+  300 KB a new photo plus 20 times the largest original free; then
   `navigator.storage.persist()` is asked for (a refusal goes to Details), and
-  again on "Continue preparing". Debug shows Chrome's own state,
+  again on "Add more photos" and "Continue preparing". Debug shows Chrome's own state,
   `navigator.storage.persisted()`, read when the screen opens.
 - **Prepare** (`lib/shootPrepare.js`), one photo at a time, each stored before
   the next: the first 128 KB gives `DateTimeOriginal`, `SubSecTimeOriginal`,
@@ -885,31 +889,36 @@ The full design is `docs/V2-PLAN.md` §9; this is the contract the phone keeps.
   decodes straight to its 1.5 MP size (`createImageBitmap` resize, upright),
   and only if that fails, up to 50 MP, a full decode, then an `<img>`; no
   frame size, a full decode. If the page goes hidden during a run, the run
-  stops after the photo in progress and, once the page is visible again,
-  shows the re-pick screen with every photo still to prepare to pick again;
-  the preparing screen says "Stay on this screen; if you leave, you'll need
-  to pick the photos again to continue." The wake lock is taken again after
+  waits after the photo in progress and, once the page is visible again,
+  checks which photos it can still read (below) and carries on; the
+  preparing screen says "Stay on this screen; if you leave, you may need to
+  pick the photos again to continue." The wake lock is taken again after
   any drop. The canvas is
   `round(w·s) × round(h·s)` with `s = √(1,500,000 / (w·h))`, smoothing
   "high", JPEG quality 0.85, then `stripJpegMetadata()`, then the Pi's own
   allowlist (`lib/shrunkCheck.js`, identical reasons to `api/shrunk_jpeg.py`).
   A copy that fails is never stored. A `NotReadableError` means Android took
-  back access: the run stops, reads one byte of each photo still to prepare
-  (`lib/shootPrepare.js:readableFiles`, 8 at a time, 3 s each), keeps the
-  ones it can still read and asks for the rest.
-- **Re-pick** (after a kill, going off screen, lost access, or photos not
-  picked again): the screen shows how many are prepared and why it stopped;
-  a pick is matched by `(name, size)` and
-  the screen says how many it matched, how many are ready and how many still
-  to prepare weren't picked; nothing starts until "Continue preparing".
-  The shoot's `stats` keep, for the Debug section only, each re-pick's counts
-  (`repicks`: picked, matched, how many came back with a new date, not in the
-  shoot), each stop (`stops`: photos prepared, on screen or in the
-  background, whether Chrome discarded the page) and each loss of access
-  (`access_lost`: photos prepared, `left` or `read`, whether the window lost
-  focus first, and for each pick how long ago it was made and how many of
-  its photos still to prepare could be read; no names). Shoots saved by
-  PR #34 also hold `paused`, which nothing reads. Where the page last was during a run is one word and
+  back access. After one, and back on screen, the run reads one byte of each
+  photo still to prepare (`lib/shootPrepare.js:readableFiles`, 8 at a time,
+  3 s each), drops those it can't read (and a photo whose read just failed,
+  whatever its byte says) and carries on with the rest; it asks for the
+  dropped ones at the end.
+- **Re-pick** (after a kill, lost access, or photos not picked again): the
+  screen shows how many are prepared and why it stopped; a pick is matched
+  by `(name, size)` and the screen says how many it matched, how many are
+  ready and how many still to prepare weren't picked; nothing starts until
+  "Continue preparing", the only way on while photos are ready (no picker).
+  Photos in the pick that aren't in the shoot are offered ("Add the 16 new
+  photos to this shoot?") and join it, as a pick would, if accepted.
+  The shoot's `stats` keep, for the Debug section only, how many photos each
+  pick added (`picks`), each re-pick's counts (`repicks`: picked, matched,
+  how many came back with a new date, not in the shoot, added), each stop
+  (`stops`: photos prepared, on screen or in the background, whether Chrome
+  discarded the page) and each access check (`access_lost`: photos prepared,
+  `left` or `read`, whether the window lost focus first, and for each pick
+  how long ago it was made and how many of its photos still to prepare could
+  be read; no names). Shoots saved by PR #34 also hold `paused`, which
+  nothing reads; older shoots lack `picks`. Where the page last was during a run is one word and
   a time in `localStorage` (`photorank_shoot_seen`, `lib/lastSeen.js`),
   nothing about any photo.
 - **Stored** (IndexedDB `photorank-shoot` v1): `shoot`/"current" (the record,
@@ -917,8 +926,9 @@ The full design is `docs/V2-PLAN.md` §9; this is the contract the phone keeps.
   thumbnail, width, height, bytes, `captured_at_ms`, `time_source`, `dhash`,
   `hist`, the segment summary, the decoder and the prepare time. Nothing else:
   no other EXIF value and no original.
-- **Group:** `lib/group.js` on the stored features, after every photo is
-  prepared; sets are `s01`, `s02`, ... in shooting order.
+- **Group:** `lib/group.js` on the stored features, after every photo of
+  each pick is prepared (the whole shoot again after each); sets are `s01`,
+  `s02`, ... in shooting order.
 - **Versions:** a stored shoot whose `format_version` or `grouping_version`
   differs from the build's is never read: "This shoot was saved by an older
   (newer) version · Start new" deletes it.
